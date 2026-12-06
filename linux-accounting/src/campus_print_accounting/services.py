@@ -7,9 +7,10 @@ import json
 import secrets
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .db import normalize_utc_iso, utc_now_iso
+from .db import connect_db, normalize_utc_iso, utc_now_iso
 from .models import (
     AuthorizeResponse,
     HeartbeatAck,
@@ -962,3 +963,246 @@ def export_settlement_csv(
         writer.writerows(out_rows)
 
     return out_rows
+
+
+def list_stations(conn: sqlite3.Connection, stale_after_minutes: int | None = None) -> list[dict]:
+    if stale_after_minutes is not None and stale_after_minutes < 0:
+        raise AccountingError("stale_after_minutes must be >= 0")
+
+    rows = conn.execute(
+        """
+        SELECT station_id, display_name, is_active, last_seen_at, last_state,
+               pending_outbox_count, created_at
+        FROM stations
+        ORDER BY station_id ASC;
+        """
+    ).fetchall()
+
+    now_dt = datetime.now(timezone.utc)
+    result: list[dict] = []
+    for r in rows:
+        item = {
+            "station_id": str(r["station_id"]),
+            "display_name": str(r["display_name"]),
+            "is_active": bool(int(r["is_active"])),
+            "last_seen_at": r["last_seen_at"],
+            "last_state": r["last_state"],
+            "pending_outbox_count": r["pending_outbox_count"],
+            "created_at": str(r["created_at"]),
+        }
+        if stale_after_minutes is not None:
+            last_seen = r["last_seen_at"]
+            if not last_seen:
+                item["is_stale"] = True
+            else:
+                seen_dt = datetime.fromisoformat(str(last_seen).replace("Z", "+00:00"))
+                item["is_stale"] = (now_dt - seen_dt) >= timedelta(minutes=stale_after_minutes)
+        result.append(item)
+    return result
+
+
+def set_station_active(conn: sqlite3.Connection, station_id: str, is_active: bool) -> None:
+    sid = station_id.strip()
+    if not sid:
+        raise AccountingError("station_id must not be empty")
+
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        cur = conn.execute(
+            "UPDATE stations SET is_active = ? WHERE station_id = ?;",
+            (1 if is_active else 0, sid),
+        )
+        if cur.rowcount == 0:
+            raise AccountingError(f"Station {sid!r} not found")
+        conn.execute("COMMIT;")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+
+
+def list_exceptions(conn: sqlite3.Connection, status: str = "OPEN") -> list[dict]:
+    norm_status = status.strip().upper()
+    if norm_status not in ("OPEN", "RESOLVED", "ALL"):
+        raise AccountingError("status must be OPEN, RESOLVED, or ALL")
+
+    if norm_status == "ALL":
+        rows = conn.execute(
+            """
+            SELECT exception_id, event_uid, station_id, reason, details_json,
+                   status, created_at, resolution, reviewed_by, reviewed_at
+            FROM exceptions
+            ORDER BY created_at ASC, exception_id ASC;
+            """
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT exception_id, event_uid, station_id, reason, details_json,
+                   status, created_at, resolution, reviewed_by, reviewed_at
+            FROM exceptions
+            WHERE status = ?
+            ORDER BY created_at ASC, exception_id ASC;
+            """,
+            (norm_status,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def resolve_exception(
+    conn: sqlite3.Connection,
+    exception_id: int,
+    resolution: str,
+    reviewed_by: str,
+) -> None:
+    res_text = resolution.strip()
+    reviewer = reviewed_by.strip()
+    if not res_text:
+        raise AccountingError("resolution must not be empty")
+    if not reviewer:
+        raise AccountingError("reviewed_by must not be empty")
+
+    now = utc_now_iso()
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        row = conn.execute(
+            "SELECT status FROM exceptions WHERE exception_id = ?;",
+            (exception_id,),
+        ).fetchone()
+        if row is None:
+            raise AccountingError(f"Exception #{exception_id} not found")
+        if row["status"] != "OPEN":
+            raise AccountingError(f"Exception #{exception_id} is already {row['status']}")
+
+        conn.execute(
+            """
+            UPDATE exceptions
+            SET status = 'RESOLVED', resolution = ?, reviewed_by = ?, reviewed_at = ?
+            WHERE exception_id = ?;
+            """,
+            (res_text, reviewer, now, exception_id),
+        )
+        conn.execute("COMMIT;")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+
+
+def reject_event(
+    conn: sqlite3.Connection,
+    event_uid: str,
+    reason: str,
+    reviewed_by: str,
+) -> None:
+    reason_text = reason.strip()
+    reviewer = reviewed_by.strip()
+    if not reason_text:
+        raise VerificationError("Rejection reason must not be empty")
+    if not reviewer:
+        raise VerificationError("reviewed_by must not be empty")
+
+    now = utc_now_iso()
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        raw_row = conn.execute(
+            "SELECT verification_status FROM raw_print_events WHERE event_uid = ?;",
+            (event_uid,),
+        ).fetchone()
+        if raw_row is None:
+            raise VerificationError(f"Raw event {event_uid!r} not found")
+        if raw_row["verification_status"] not in ("PENDING_VERIFICATION", "EXCEPTION_REVIEW"):
+            raise VerificationError(
+                f"Event {event_uid!r} has status {raw_row['verification_status']!r} and cannot be rejected"
+            )
+        if conn.execute("SELECT 1 FROM confirmed_charges WHERE event_uid = ?;", (event_uid,)).fetchone() is not None:
+            raise VerificationError(f"Event {event_uid!r} already has a confirmed charge")
+
+        conn.execute(
+            "UPDATE raw_print_events SET verification_status = 'REJECTED' WHERE event_uid = ?;",
+            (event_uid,),
+        )
+        conn.execute(
+            """
+            UPDATE exceptions
+            SET status = 'RESOLVED',
+                resolution = ?,
+                reviewed_by = ?,
+                reviewed_at = ?
+            WHERE event_uid = ? AND status = 'OPEN';
+            """,
+            (f"Event rejected: {reason_text}", reviewer, now, event_uid),
+        )
+        conn.execute("COMMIT;")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+
+
+def export_unverified_csv(conn: sqlite3.Connection, output_path: str | Path) -> list[dict]:
+    """Export raw unverified/exception events for operator review without inventing computed charges."""
+    rows = list_unverified_events(conn)
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "event_uid",
+        "station_id",
+        "student_id",
+        "auth_mode",
+        "printer_queue",
+        "windows_job_id",
+        "count_source",
+        "raw_total_pages",
+        "raw_pages_printed",
+        "raw_dm_copies",
+        "raw_event307_pages",
+        "raw_duplex",
+        "raw_color_mode",
+        "raw_job_status",
+        "job_accepted_at",
+        "verification_status",
+    ]
+    with out.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+    return rows
+
+
+def backup_sqlite_db(db_path: str | Path, output_path: str | Path) -> dict[str, str | int]:
+    """Perform online SQLite backup (WAL-safe) and verify integrity_check == ok."""
+    src = Path(db_path)
+    if not src.is_file():
+        raise AccountingError(f"Source SQLite DB not found: {src}")
+
+    dst = Path(output_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = dst.with_name(f".{dst.name}.tmp.{secrets.token_hex(4)}")
+
+    src_conn = connect_db(src)
+    dst_conn = sqlite3.connect(str(tmp_dst))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    verify_conn = sqlite3.connect(f"file:{tmp_dst}?mode=ro", uri=True)
+    try:
+        chk = verify_conn.execute("PRAGMA integrity_check;").fetchone()
+        status = str(chk[0]) if chk else "unknown"
+        if status.lower() != "ok":
+            tmp_dst.unlink(missing_ok=True)
+            raise AccountingError(f"Backup SQLite integrity_check failed: {status}")
+    finally:
+        verify_conn.close()
+
+    tmp_dst.replace(dst)
+    return {
+        "source": str(src),
+        "backup": str(dst),
+        "integrity_check": "ok",
+        "size_bytes": dst.stat().st_size,
+    }
+

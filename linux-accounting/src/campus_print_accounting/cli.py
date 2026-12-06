@@ -12,12 +12,19 @@ from .db import connect_db, init_db
 from .services import (
     AccountingError,
     add_adjustment,
+    backup_sqlite_db,
     create_period,
     export_settlement_csv,
+    export_unverified_csv,
     import_allowances_csv,
     import_roster_csv,
+    list_exceptions,
+    list_stations,
     list_unverified_events,
     register_station,
+    reject_event,
+    resolve_exception,
+    set_station_active,
     verify_and_post_event,
 )
 
@@ -38,6 +45,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_reg.add_argument("--name", required=True)
     p_reg.add_argument("--api-key", default=None, help="Optional explicit API key (defaults to random)")
 
+    p_st_list = sub.add_parser("list-stations", help="List registered stations and heartbeat status")
+    p_st_list.add_argument("--db", required=True)
+    p_st_list.add_argument("--stale-after-minutes", type=int, default=None)
+
+    p_st_deact = sub.add_parser("deactivate-station", help="Deactivate station API credentials")
+    p_st_deact.add_argument("--db", required=True)
+    p_st_deact.add_argument("--station-id", required=True)
+
+    p_st_act = sub.add_parser("activate-station", help="Reactivate station API credentials")
+    p_st_act.add_argument("--db", required=True)
+    p_st_act.add_argument("--station-id", required=True)
+
     p_per = sub.add_parser("create-period", help="Create an accounting period")
     p_per.add_argument("--db", required=True)
     p_per.add_argument("--period-id", required=True)
@@ -57,6 +76,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_list = sub.add_parser("list-unverified", help="List raw events pending verification or exception review")
     p_list.add_argument("--db", required=True)
 
+    p_unv_csv = sub.add_parser("export-unverified-csv", help="Export unverified raw telemetry CSV for operator review")
+    p_unv_csv.add_argument("--db", required=True)
+    p_unv_csv.add_argument("--output", required=True)
+
     p_ver = sub.add_parser("verify-event", help="Verify raw event and post confirmed charge")
     p_ver.add_argument("--db", required=True)
     p_ver.add_argument("--event-uid", required=True)
@@ -66,6 +89,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--verified-by", required=True)
     p_ver.add_argument("--method", default="OPERATOR_CONFIRMED")
     p_ver.add_argument("--notes", default=None)
+
+    p_rej = sub.add_parser("reject-event", help="Reject an unverified raw event without charging")
+    p_rej.add_argument("--db", required=True)
+    p_rej.add_argument("--event-uid", required=True)
+    p_rej.add_argument("--reason", required=True)
+    p_rej.add_argument("--reviewed-by", required=True)
+
+    p_exc_list = sub.add_parser("list-exceptions", help="List recorded exceptions")
+    p_exc_list.add_argument("--db", required=True)
+    p_exc_list.add_argument("--status", default="OPEN", choices=["OPEN", "RESOLVED", "ALL"])
+
+    p_exc_res = sub.add_parser("resolve-exception", help="Mark an open exception as RESOLVED")
+    p_exc_res.add_argument("--db", required=True)
+    p_exc_res.add_argument("--exception-id", required=True, type=int)
+    p_exc_res.add_argument("--resolution", required=True)
+    p_exc_res.add_argument("--reviewed-by", required=True)
 
     p_adj = sub.add_parser("add-adjustment", help="Add signed manual adjustment to a student period balance")
     p_adj.add_argument("--db", required=True)
@@ -79,6 +118,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--db", required=True)
     p_exp.add_argument("--period-id", required=True)
     p_exp.add_argument("--output", required=True)
+
+    p_bak = sub.add_parser("backup-db", help="Create online SQLite backup and run integrity_check")
+    p_bak.add_argument("--db", required=True)
+    p_bak.add_argument("--output", required=True)
 
     p_srv = sub.add_parser("serve", help="Run FastAPI HTTP server")
     p_srv.add_argument("--db", required=True)
@@ -98,6 +141,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"initialized": str(Path(args.db))}))
             return 0
 
+        if args.command == "backup-db":
+            res = backup_sqlite_db(args.db, args.output)
+            print(json.dumps(res))
+            return 0
+
         if args.command == "serve":
             app = create_app(args.db)
             uvicorn.run(app, host=args.host, port=args.port, log_level="info")
@@ -109,6 +157,21 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "register-station":
                 key = register_station(conn, args.station_id, args.name, api_key=args.api_key)
                 print(json.dumps({"station_id": args.station_id, "api_key": key}))
+                return 0
+
+            if args.command == "list-stations":
+                items = list_stations(conn, stale_after_minutes=args.stale_after_minutes)
+                print(json.dumps(items, indent=2))
+                return 0
+
+            if args.command == "deactivate-station":
+                set_station_active(conn, args.station_id, False)
+                print(json.dumps({"station_id": args.station_id, "is_active": False}))
+                return 0
+
+            if args.command == "activate-station":
+                set_station_active(conn, args.station_id, True)
+                print(json.dumps({"station_id": args.station_id, "is_active": True}))
                 return 0
 
             if args.command == "create-period":
@@ -131,6 +194,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(items, indent=2))
                 return 0
 
+            if args.command == "export-unverified-csv":
+                rows = export_unverified_csv(conn, args.output)
+                print(json.dumps({"rows": len(rows), "output": args.output}))
+                return 0
+
             if args.command == "verify-event":
                 charge_id = verify_and_post_event(
                     conn,
@@ -143,6 +211,31 @@ def main(argv: list[str] | None = None) -> int:
                     notes=args.notes,
                 )
                 print(json.dumps({"charge_id": charge_id, "event_uid": args.event_uid}))
+                return 0
+
+            if args.command == "reject-event":
+                reject_event(
+                    conn,
+                    event_uid=args.event_uid,
+                    reason=args.reason,
+                    reviewed_by=args.reviewed_by,
+                )
+                print(json.dumps({"event_uid": args.event_uid, "verification_status": "REJECTED"}))
+                return 0
+
+            if args.command == "list-exceptions":
+                items = list_exceptions(conn, status=args.status)
+                print(json.dumps(items, indent=2))
+                return 0
+
+            if args.command == "resolve-exception":
+                resolve_exception(
+                    conn,
+                    exception_id=args.exception_id,
+                    resolution=args.resolution,
+                    reviewed_by=args.reviewed_by,
+                )
+                print(json.dumps({"exception_id": args.exception_id, "status": "RESOLVED"}))
                 return 0
 
             if args.command == "add-adjustment":

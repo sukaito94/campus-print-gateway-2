@@ -38,6 +38,33 @@ python -m campus_print_accounting serve --db ./accounting.db --host 127.0.0.1 --
 
 # 6. Inspect unverified events, verify into confirmed_charges, and export settlement CSV
 python -m campus_print_accounting list-unverified --db ./accounting.db
+python -m campus_print_accounting export-unverified-csv --db ./accounting.db --output ./unverified.csv
 python -m campus_print_accounting verify-event --db ./accounting.db --event-uid <UUID> --period-id 2026-fall --verified-units 4 --policy-version v1 --verified-by admin
+python -m campus_print_accounting reject-event --db ./accounting.db --event-uid <UUID> --reason "Cancelled before output" --reviewed-by admin
 python -m campus_print_accounting export-settlement --db ./accounting.db --period-id 2026-fall --output ./settlement.csv
+
+# 7. Station monitoring, exception review, and WAL-safe online backup
+python -m campus_print_accounting list-stations --db ./accounting.db --stale-after-minutes 10
+python -m campus_print_accounting deactivate-station --db ./accounting.db --station-id win-kiosk-01
+python -m campus_print_accounting activate-station --db ./accounting.db --station-id win-kiosk-01
+python -m campus_print_accounting list-exceptions --db ./accounting.db --status OPEN
+python -m campus_print_accounting resolve-exception --db ./accounting.db --exception-id 1 --resolution "Verified manually" --reviewed-by admin
+python -m campus_print_accounting backup-db --db ./accounting.db --output ./backups/accounting_bak.db
 ```
+
+## Production Deployment Templates (Recommended Native systemd + TLS)
+
+- [deploy/campus-print-accounting.service](deploy/campus-print-accounting.service): Hardened `systemd` unit bound to `127.0.0.1:8000` running as dedicated `cpg-accounting` user.
+- [deploy/Caddyfile.example](deploy/Caddyfile.example): TLS reverse proxy template so station `Authorization: Bearer` tokens never cross LANs in plaintext HTTP.
+- [deploy/backup-accounting.sh](deploy/backup-accounting.sh): Cron/systemd-timer script running `backup-db` (SQLite online backup + `PRAGMA integrity_check`) with retention cleanup.
+
+## Optional Container Testing (Docker)
+
+Docker is **not required** for production, but [Dockerfile](Dockerfile) and [docker-compose.yml](docker-compose.yml) are provided for reproducible local/container testing:
+
+```bash
+cd linux-accounting
+docker compose up -d --build
+docker compose exec accounting campus-print-accounting register-station --db /data/accounting.db --station-id win-kiosk-01 --name "Lab Kiosk 01"
+```
+

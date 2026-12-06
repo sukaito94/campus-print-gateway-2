@@ -1,88 +1,11 @@
-# Control Channel Message Schema
+# Accounting data contract (replaces Control Channel)
 
-The Control Channel connects Windows Helper and Linux Control Server.
+No client-control channel or per-document authorization messages exist.
 
-Messages are JSON objects with a `type` field.
-
-## pending_job
-
-Sent from Linux to Windows Helper.
+The actual HP export columns, delimiters, timestamps and counter semantics must be confirmed using a sanitized real sample. The following is an internal normalized record, not a claim about HP CSV format:
 
 ```json
-{
-  "type": "pending_job",
-  "job_id": "job_001",
-  "file_name": "example.pdf",
-  "pages": 12,
-  "copies": 1,
-  "balance_before": 30
-}
+{"device_id":"m751-test","source_user_id":"synthetic-001","observed_at":"2026-12-06T10:00:00Z","epoch":"initial","metric":"mono_impressions","counter_value":120,"source_batch_id":"synthetic-batch-001"}
 ```
 
-## auth_confirm
-
-Sent from Windows Helper to Linux.
-
-```json
-{
-  "type": "auth_confirm",
-  "job_id": "job_001",
-  "username": "student001",
-  "password": "********",
-  "confirmed": true
-}
-```
-
-If user cancels:
-
-```json
-{
-  "type": "auth_confirm",
-  "job_id": "job_001",
-  "username": null,
-  "password": null,
-  "confirmed": false
-}
-```
-
-## job_result
-
-Sent from Linux to Windows Helper.
-
-```json
-{
-  "type": "job_result",
-  "job_id": "job_001",
-  "status": "submitted_to_cups"
-}
-```
-
-Possible statuses:
-
-- `submitted_to_cups`
-- `auth_failed`
-- `user_cancelled`
-- `account_locked`
-- `expired`
-- `cups_failed`
-- `error`
-
-## heartbeat
-
-```json
-{
-  "type": "heartbeat",
-  "timestamp": "2026-06-15T12:00:00+08:00"
-}
-```
-
-## error
-
-```json
-{
-  "type": "error",
-  "job_id": "job_001",
-  "code": "AUTH_FAILED",
-  "message": "Invalid username or password."
-}
-```
+Required: stable device identity, stable source user mapping, observed time with timezone, counter epoch, metric/unit, nonnegative integer counter value and source batch identity. Keep mono/color, sheets/impressions and media categories distinct; map to billable units only by approved policy. Record missing fields as missing, not zero. A cumulative observation is not a job. Do not ingest document titles, print files, spool hashes, passwords or access codes. Source digest covers sanitized accounting payload only. Retain unknown/guest rows for aggregate reconciliation without attributing them to students. Validate sender/transport separately from file format; email From alone is not authentication.

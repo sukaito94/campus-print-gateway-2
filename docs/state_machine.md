@@ -1,56 +1,7 @@
-# State Machine
+# Accounting reconciliation states
 
-## Job States
+The old print-job state machine and account locking are retired.
 
-Minimal job state set:
+Batch: RECEIVED -> VALIDATED -> RECONCILED -> POSTED, or QUARANTINED / REVIEW_REQUIRED. A duplicate import is a no-op; conflicting values require review. Initial counter is BASELINE, subsequent valid difference is a candidate usage entry. A reset, wrap, gap, mapping change or cross-term observation is REVIEW_REQUIRED until resolved. Never silently turn a negative counter delta into a charge.
 
-```text
-RECEIVED
-  ↓
-ANALYZED
-  ↓
-PENDING_CONFIRM
-  ↓
-CONFIRMED
-  ↓
-SUBMITTED_TO_CUPS
-  ↓
-COMPLETED
-```
-
-## Failure / Terminal States
-
-```text
-AUTH_FAILED
-USER_CANCELLED
-ACCOUNT_LOCKED
-EXPIRED
-CUPS_FAILED
-```
-
-## Account States
-
-```text
-ACTIVE
-LOCKED_OVERPRINT
-LOCKED_MANUAL
-DISABLED
-```
-
-## Overprint Rule
-
-Overprint does not fail the current job.
-
-If the current job causes overprint:
-
-```text
-COMPLETED + overprint_triggered = true
-```
-
-Then the account becomes:
-
-```text
-LOCKED_OVERPRINT
-```
-
-The next print is rejected until the account is unlocked.
+Settlement: DRAFT -> REVIEWED -> EXPORTED; corrections are auditable subsequent adjustments under school policy. Negative balances are ordinary ledger values, never a state transition that blocks printing. Accounting processing failure does not alter the device print workflow.

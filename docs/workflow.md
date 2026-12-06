@@ -1,53 +1,14 @@
-# Workflow
+# Operational workflow
 
-## Normal Print Flow
+1. School imports stable student identifiers, term boundaries and approved allowances; separately provision device accounts using approved credential handling.
+2. Student prints directly to HP M751. Device performs any native identity checks and records usage. Linux is not consulted.
+3. Operator exports Device User Statistics Log from EWS; later a validated scheduled email path may deliver the same metadata.
+4. Importer checks source, schema, device identity, timestamp, duplicate file/snapshot identity, counter units and mapped user. Untrusted, unknown, out-of-order or ambiguous data are quarantined.
+5. For validated cumulative counters, establish an initial baseline; calculate only differences between successive snapshots for the same device/user/counter epoch. First snapshot is not assumed to be new usage. Negative deltas, reset, wrap, replacement, identity reuse, missing rows and gaps require review; never silently charge or infer zero.
+6. Post approved deltas once in a transaction. Compare device aggregate counters when available; discrepancy becomes an exception, not a guessed allocation.
+7. Compute balance = allowance + approved adjustments - approved usage. Negative balance is permitted with no print-side effect. Separate mono/color and media units until policy defines billable units.
+8. Capture start/end-of-term snapshots and reconcile boundaries. A snapshot spanning terms cannot be automatically split; resolve before finalizing. If only cumulative reports exist, do not invent per-job timestamps.
+9. Export dated, reproducible settlement report with period, student ID, allowance, usage, adjustments, remaining balance, overage and approved tariff reference. School reviews exceptions, disputes, corrections and collection. Store audit history.
+10. On collector downtime, direct printing continues. Restore or backfill verified snapshots; flag unrecoverable gaps. Never guess individual charges.
 
-1. User prints from Windows native print dialog.
-2. Windows sends the print document to Linux Print Receiver.
-3. Linux creates a `job_id`.
-4. Linux stores the document in spool storage.
-5. Linux analyzes basic print information.
-6. Linux sends a `pending_job` event to Windows Helper.
-7. Windows Helper shows login and confirmation UI.
-8. User enters username and password.
-9. Linux validates credentials against MySQL `password_hash`.
-10. Linux checks account status and remaining quota.
-11. Helper shows job information and current quota.
-12. User confirms the job.
-13. Linux records the print job.
-14. Linux submits the job to CUPS.
-15. Linux updates quota after submission.
-16. If overprint is triggered, Linux locks the account for the next print.
-17. Linux updates job status and cleans temporary files.
-
-## Cancel Flow
-
-1. User cancels in Windows Helper.
-2. Linux marks job as `USER_CANCELLED`.
-3. Linux writes a job event.
-4. Linux deletes the temporary spool file.
-
-## Account Locked Flow
-
-1. User logs in for a job.
-2. Linux detects account status is not `ACTIVE`.
-3. Linux rejects the job.
-4. Helper shows account locked message.
-5. Linux deletes or expires the spool file.
-
-## Helper Offline Flow
-
-1. Linux receives and spools a document.
-2. No Helper is connected.
-3. Job remains pending until Helper reconnects.
-4. If TTL expires, job becomes `EXPIRED`.
-5. Linux deletes the temporary spool file.
-
-## Overprint Flow
-
-1. User confirms print.
-2. Linux sends job to CUPS.
-3. Linux updates quota.
-4. If quota becomes negative or exceeds the allowed limit, the account is marked `LOCKED_OVERPRINT`.
-5. The current print is allowed to complete.
-6. The next print is rejected until unlocked.
+No real-time authorize/confirm/cancel/lock/refund flow exists in this architecture.

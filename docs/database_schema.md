@@ -1,54 +1,13 @@
-# Database Schema
+# Accounting database
 
-The system uses PostgreSQL for user accounts, password hashes, print jobs, quota/balance records, and event logs.
+Use SQLite for MVP; see [accounting_schema.sql](../database/accounting_schema.sql), a fresh schema draft, not an in-place migration. The old PostgreSQL schema and seed script are legacy. No credentials or print documents are stored.
 
-PostgreSQL is treated as the persistent authority for account state and print job state. The Windows Helper must not directly access PostgreSQL.
+- students: stable school ID and status for mapping/reporting only (never print authorization).
+- device_users: stable source identity mapped to a student, with explicit epoch for reuse.
+- periods / allowances: approved term interval and allowance.
+- batches / observations: sanitized source provenance and cumulative counters. Unique source digest plus unique device/user/epoch/metric/time prevents duplicate observations.
+- usage_entries: approved nonnegative delta with before/after observation references; unique after-observation prevents duplicate posting. Baseline alone does not incur usage.
+- adjustments: signed changes, reason and reviewer; append corrections rather than overwrite historical usage.
+- exceptions: review queue for resets, missing mappings, discrepancy, term crossing, unsupported counter types or duplicate conflicts.
 
-## users
-
-| Field | Purpose |
-|---|---|
-| user_id | Internal user ID |
-| username | Login name |
-| password_hash | Hashed password only; never store plaintext passwords |
-| balance | Remaining print quota or balance |
-| status | `ACTIVE`, `LOCKED_OVERPRINT`, `LOCKED_MANUAL`, `DISABLED` |
-| locked_reason | Reason for lock |
-| locked_at | Lock timestamp |
-| created_at | Creation timestamp |
-| updated_at | Last update timestamp |
-
-## print_jobs
-
-| Field | Purpose |
-|---|---|
-| job_id | Unique print job ID |
-| user_id | Authorized user |
-| status | Job status |
-| file_name | Original display name, if available |
-| file_hash | Hash of spool file |
-| pages | Parsed page count |
-| copies | Number of copies |
-| balance_before | Quota before print |
-| balance_after | Quota after print |
-| overprint_triggered | Whether this job caused overprint lock |
-| cups_job_id | CUPS job ID |
-| created_at | Job creation time |
-| confirmed_at | User confirmation time |
-| submitted_at | CUPS submission time |
-| completed_at | Completion time, if tracked |
-| expires_at | TTL expiration time |
-
-## job_events
-
-| Field | Purpose |
-|---|---|
-| event_id | Internal event ID |
-| job_id | Related job |
-| event_type | Event name |
-| message | Debug or audit message |
-| created_at | Event timestamp |
-
-## Password Rule
-
-User passwords must never be stored as plaintext. Store only `password_hash`, such as Argon2 or bcrypt.
+Balance in billable units = allowance + signed adjustments - approved billable usage. Only approved unit conversion and term allocation may be used. No nonnegative balance constraint or locking status. Overage = max(0, -balance); monetary charge is a separate school-approved tariff calculation. Preserve rate version and settlement export provenance outside the draft schema until the billing policy is specified. Import and post atomically; retries must be idempotent. Validate schema, backups and reconciliations before real billing.

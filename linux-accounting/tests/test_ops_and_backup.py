@@ -176,3 +176,117 @@ def test_exceptions_reject_event_unverified_csv_and_online_backup(
         assert cnt == 2
     finally:
         bak_conn.close()
+
+
+def test_verify_batch_csv_dry_run_execute_and_atomic_rollback(
+    db_path: Path, conn, period_id: str, station_creds, tmp_path: Path, capsys
+):
+    station_id, _ = station_creds
+    roster_csv = tmp_path / "roster.csv"
+    roster_csv.write_text("student_id,card_uid,status,allowance_units\nSYNTH-B1,NFC-B1,ACTIVE,20\n", encoding="utf-8")
+    import_roster_csv(conn, roster_csv, period_id=period_id)
+
+    for idx, job_status in [(1, "COMPLETED"), (2, "INTERRUPTED_BY_RESTART"), (3, "COMPLETED")]:
+        ingest_usage_event(
+            conn,
+            station_id,
+            UsageEventIn(
+                event_uid=f"evt-batch-{idx}",
+                station_id=station_id,
+                session_id=f"sess-b-{idx}",
+                student_id="SYNTH-B1",
+                card_uid="NFC-B1",
+                auth_mode="ONLINE",
+                printer_queue="M751-BW",
+                windows_job_id=200 + idx,
+                count_source="SPOOLER_API",
+                raw_total_pages=4,
+                raw_pages_printed=4,
+                raw_dm_copies=1,
+                raw_event307_pages=4,
+                raw_duplex="SIMPLEX",
+                raw_color_mode="MONOCHROME",
+                raw_job_status=job_status,
+                job_accepted_at="2026-10-25T10:00:00Z",
+                job_observed_at="2026-10-25T10:00:05Z",
+            ),
+        )
+
+    # First test atomic rollback: one valid VERIFY row + one bad period row -> ZERO charges posted
+    bad_batch = tmp_path / "bad_batch.csv"
+    bad_batch.write_text(
+        "event_uid,period_id,verified_units,policy_version,verified_by,action,notes\n"
+        f"evt-batch-1,{period_id},6,v1,op-batch,VERIFY,checked physical\n"
+        "evt-batch-3,nonexistent-period,4,v1,op-batch,VERIFY,\n",
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    assert main(["verify-batch", "--db", str(db_path), "--csv", str(bad_batch)]) == 2
+    assert conn.execute("SELECT COUNT(*) FROM confirmed_charges;").fetchone()[0] == 0
+
+    # Export template CSV and fill VERIFY, REJECT, SKIP
+    exported = tmp_path / "exported_unverified.csv"
+    assert main(["export-unverified-csv", "--db", str(db_path), "--output", str(exported)]) == 0
+    capsys.readouterr()
+
+    with exported.open("r", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 3
+
+    for r in rows:
+        if r["event_uid"] == "evt-batch-1":
+            r["period_id"] = period_id
+            r["verified_units"] = "6"
+            r["action"] = "VERIFY"
+            r["notes"] = "Verified physical pages"
+        elif r["event_uid"] == "evt-batch-2":
+            r["action"] = "REJECT"
+            r["notes"] = "No paper ejected after restart"
+        elif r["event_uid"] == "evt-batch-3":
+            r["action"] = "SKIP"
+
+    reviewed = tmp_path / "reviewed_batch.csv"
+    with reviewed.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    # Dry-run validates without mutating DB
+    assert main([
+        "verify-batch",
+        "--db", str(db_path),
+        "--csv", str(reviewed),
+        "--verified-by", "op-batch",
+        "--policy-version", "v1",
+        "--dry-run",
+    ]) == 0
+    dry_res = json.loads(capsys.readouterr().out)
+    assert dry_res == {"dry_run": True, "verified": 1, "rejected": 1, "skipped": 1, "total_verified_units": 6}
+    assert conn.execute("SELECT COUNT(*) FROM confirmed_charges;").fetchone()[0] == 0
+
+    # Live batch execution posts atomically
+    assert main([
+        "verify-batch",
+        "--db", str(db_path),
+        "--csv", str(reviewed),
+        "--verified-by", "op-batch",
+        "--policy-version", "v1",
+    ]) == 0
+    live_res = json.loads(capsys.readouterr().out)
+    assert live_res == {"dry_run": False, "verified": 1, "rejected": 1, "skipped": 1, "total_verified_units": 6}
+
+    statuses = {
+        r["event_uid"]: r["verification_status"]
+        for r in conn.execute("SELECT event_uid, verification_status FROM raw_print_events;").fetchall()
+    }
+    assert statuses["evt-batch-1"] == "VERIFIED_POSTED"
+    assert statuses["evt-batch-2"] == "REJECTED"
+    assert statuses["evt-batch-3"] == "PENDING_VERIFICATION"
+
+    bal = conn.execute(
+        "SELECT confirmed_used, confirmed_balance FROM balances WHERE period_id = ? AND student_id = 'SYNTH-B1';",
+        (period_id,),
+    ).fetchone()
+    assert bal["confirmed_used"] == 6
+    assert bal["confirmed_balance"] == 14
+

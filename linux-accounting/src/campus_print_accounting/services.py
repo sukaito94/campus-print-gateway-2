@@ -1141,7 +1141,7 @@ def reject_event(
 
 
 def export_unverified_csv(conn: sqlite3.Connection, output_path: str | Path) -> list[dict]:
-    """Export raw unverified/exception events for operator review without inventing computed charges."""
+    """Export raw unverified/exception events with blank review columns; never invents computed charges."""
     rows = list_unverified_events(conn)
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1162,12 +1162,245 @@ def export_unverified_csv(conn: sqlite3.Connection, output_path: str | Path) -> 
         "raw_job_status",
         "job_accepted_at",
         "verification_status",
+        "period_id",
+        "verified_units",
+        "policy_version",
+        "verified_by",
+        "action",
+        "notes",
     ]
+    csv_rows: list[dict] = []
+    for r in rows:
+        item = dict(r)
+        item["period_id"] = ""
+        item["verified_units"] = ""
+        item["policy_version"] = ""
+        item["verified_by"] = ""
+        item["action"] = ""
+        item["notes"] = ""
+        csv_rows.append(item)
+
     with out.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
-        writer.writerows(rows)
-    return rows
+        writer.writerows(csv_rows)
+    return csv_rows
+
+
+def verify_batch_csv(
+    conn: sqlite3.Connection,
+    csv_path: str | Path,
+    default_verified_by: str | None = None,
+    default_policy_version: str | None = None,
+    default_method: str = "OPERATOR_CONFIRMED",
+    dry_run: bool = False,
+) -> dict[str, bool | int]:
+    """
+    Atomically verify and/or reject raw print events from an operator-reviewed CSV.
+    Never infers verified_units from raw_total_pages * raw_dm_copies.
+    """
+    path = Path(csv_path)
+    if not path.is_file():
+        raise VerificationError(f"Batch verification CSV not found: {path}")
+
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if not reader.fieldnames:
+            raise VerificationError("Batch CSV has no header row")
+        fieldnames = {h.strip() for h in reader.fieldnames if h is not None}
+        if "event_uid" not in fieldnames:
+            raise VerificationError("Batch CSV must contain required column: event_uid")
+
+        ops: list[dict] = []
+        seen_uids: set[str] = set()
+        skipped = 0
+
+        for idx, raw_row in enumerate(reader, start=2):
+            row = {(k.strip() if k else ""): (v.strip() if v is not None else "") for k, v in raw_row.items()}
+            event_uid = row.get("event_uid", "")
+            if not event_uid:
+                raise VerificationError(f"Row {idx}: event_uid must not be empty")
+
+            action = (row.get("action") or "VERIFY").upper()
+            if action not in ("VERIFY", "REJECT", "SKIP"):
+                raise VerificationError(f"Row {idx}: invalid action {action!r} (expected VERIFY, REJECT, or SKIP)")
+
+            if action == "SKIP":
+                skipped += 1
+                continue
+
+            if event_uid in seen_uids:
+                raise VerificationError(f"Row {idx}: duplicate event_uid {event_uid!r} in batch CSV")
+            seen_uids.add(event_uid)
+
+            if action == "VERIFY":
+                period_id = row.get("period_id", "")
+                if not period_id:
+                    raise VerificationError(f"Row {idx}: VERIFY row for {event_uid!r} requires period_id")
+
+                raw_units = row.get("verified_units", "")
+                if not raw_units:
+                    raise VerificationError(
+                        f"Row {idx}: VERIFY row for {event_uid!r} requires explicit verified_units "
+                        "(or set action=SKIP)"
+                    )
+                try:
+                    units = int(raw_units)
+                except ValueError as exc:
+                    raise VerificationError(f"Row {idx}: invalid verified_units {raw_units!r}") from exc
+                if units < 0:
+                    raise VerificationError(f"Row {idx}: verified_units must be >= 0")
+
+                policy_ver = row.get("policy_version") or (default_policy_version or "")
+                verified_by = row.get("verified_by") or (default_verified_by or "")
+                method = row.get("verification_method") or default_method
+                if not policy_ver.strip():
+                    raise VerificationError(f"Row {idx}: policy_version is required")
+                if not verified_by.strip():
+                    raise VerificationError(f"Row {idx}: verified_by is required")
+
+                ops.append(
+                    {
+                        "action": "VERIFY",
+                        "row": idx,
+                        "event_uid": event_uid,
+                        "period_id": period_id,
+                        "verified_units": units,
+                        "policy_version": policy_ver.strip(),
+                        "verified_by": verified_by.strip(),
+                        "verification_method": method.strip(),
+                        "notes": row.get("notes") or None,
+                    }
+                )
+            else:
+                reason = row.get("notes") or row.get("reason") or ""
+                reviewed_by = row.get("verified_by") or row.get("reviewed_by") or (default_verified_by or "")
+                if not reason.strip():
+                    raise VerificationError(f"Row {idx}: REJECT row for {event_uid!r} requires notes/reason")
+                if not reviewed_by.strip():
+                    raise VerificationError(f"Row {idx}: REJECT row for {event_uid!r} requires verified_by/reviewed_by")
+                ops.append(
+                    {
+                        "action": "REJECT",
+                        "row": idx,
+                        "event_uid": event_uid,
+                        "reason": reason.strip(),
+                        "reviewed_by": reviewed_by.strip(),
+                    }
+                )
+
+    now = utc_now_iso()
+    verified_count = 0
+    rejected_count = 0
+    total_verified_units = 0
+
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        for op in ops:
+            event_uid = op["event_uid"]
+            raw_row = conn.execute(
+                "SELECT student_id, verification_status FROM raw_print_events WHERE event_uid = ?;",
+                (event_uid,),
+            ).fetchone()
+            if raw_row is None:
+                raise VerificationError(f"Row {op['row']}: raw event {event_uid!r} not found")
+            if raw_row["verification_status"] not in ("PENDING_VERIFICATION", "EXCEPTION_REVIEW"):
+                raise VerificationError(
+                    f"Row {op['row']}: event {event_uid!r} has status {raw_row['verification_status']!r}"
+                )
+            if conn.execute("SELECT 1 FROM confirmed_charges WHERE event_uid = ?;", (event_uid,)).fetchone() is not None:
+                raise VerificationError(f"Row {op['row']}: event {event_uid!r} already has a confirmed charge")
+
+            if op["action"] == "VERIFY":
+                student_id = str(raw_row["student_id"])
+                if conn.execute("SELECT 1 FROM students WHERE student_id = ?;", (student_id,)).fetchone() is None:
+                    raise VerificationError(
+                        f"Row {op['row']}: student_id {student_id!r} does not exist in students table"
+                    )
+                if conn.execute("SELECT 1 FROM periods WHERE period_id = ?;", (op["period_id"],)).fetchone() is None:
+                    raise PeriodNotFoundError(f"Row {op['row']}: period {op['period_id']!r} not found")
+
+                if not dry_run:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO confirmed_charges(
+                            event_uid, period_id, student_id, verified_units,
+                            policy_version, verification_method, verified_by, verified_at, notes
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            event_uid,
+                            op["period_id"],
+                            student_id,
+                            op["verified_units"],
+                            op["policy_version"],
+                            op["verification_method"],
+                            op["verified_by"],
+                            now,
+                            op["notes"],
+                        ),
+                    )
+                    charge_id = int(cur.lastrowid)
+                    conn.execute(
+                        "UPDATE raw_print_events SET verification_status = 'VERIFIED_POSTED' WHERE event_uid = ?;",
+                        (event_uid,),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE exceptions
+                        SET status = 'RESOLVED',
+                            resolution = ?,
+                            reviewed_by = ?,
+                            reviewed_at = ?
+                        WHERE event_uid = ?
+                          AND status = 'OPEN'
+                          AND reason IN ('NON_NORMAL_JOB_STATUS', 'UNKNOWN_STUDENT_ID');
+                        """,
+                        (
+                            f"Batch verified into confirmed_charges#{charge_id} ({op['verified_units']} units)",
+                            op["verified_by"],
+                            now,
+                            event_uid,
+                        ),
+                    )
+                verified_count += 1
+                total_verified_units += op["verified_units"]
+            else:
+                if not dry_run:
+                    conn.execute(
+                        "UPDATE raw_print_events SET verification_status = 'REJECTED' WHERE event_uid = ?;",
+                        (event_uid,),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE exceptions
+                        SET status = 'RESOLVED',
+                            resolution = ?,
+                            reviewed_by = ?,
+                            reviewed_at = ?
+                        WHERE event_uid = ? AND status = 'OPEN';
+                        """,
+                        (f"Batch rejected: {op['reason']}", op["reviewed_by"], now, event_uid),
+                    )
+                rejected_count += 1
+
+        if dry_run:
+            conn.execute("ROLLBACK;")
+        else:
+            conn.execute("COMMIT;")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+
+    return {
+        "dry_run": dry_run,
+        "verified": verified_count,
+        "rejected": rejected_count,
+        "skipped": skipped,
+        "total_verified_units": total_verified_units,
+    }
 
 
 def backup_sqlite_db(db_path: str | Path, output_path: str | Path) -> dict[str, str | int]:

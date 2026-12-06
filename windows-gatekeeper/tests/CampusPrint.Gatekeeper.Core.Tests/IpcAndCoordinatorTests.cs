@@ -177,4 +177,50 @@ public sealed class IpcAndCoordinatorTests : IDisposable
         Assert.Equal(0, _store.CountPendingOutbox());
         Assert.Single(_linux.ReceivedEvents);
     }
+
+    [Fact]
+    public async Task NamedPipeIpcServer_And_Client_EndToEnd_RoundTripsStatusUnlockAndLock()
+    {
+        var pipeName = $"cpg-test-{Guid.NewGuid():N}";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var server = new NamedPipeIpcServer(pipeName, _ipc);
+        var serverTask = Task.Run(() => server.RunAsync(cts.Token), cts.Token);
+
+        // Give pipe server loop a brief moment to open the first listening instance
+        await Task.Delay(100, cts.Token);
+
+        var status1 = await NamedPipeIpcClient.SendAsync(pipeName, new GatekeeperIpcRequest("get_status"), cancellationToken: cts.Token);
+        Assert.True(status1.Ok);
+        Assert.Equal("LOCKED", status1.Status.State);
+
+        var unlock = await NamedPipeIpcClient.SendAsync(pipeName, new GatekeeperIpcRequest("unlock", "NFC-100"), cancellationToken: cts.Token);
+        Assert.True(unlock.Ok);
+        Assert.Equal("UNLOCKED", unlock.Status.State);
+        Assert.Equal("SYNTH-01", unlock.Status.ActiveStudentId);
+        Assert.Equal(-9, unlock.Status.ConfirmedBalance);
+
+        var lockResp = await NamedPipeIpcClient.SendAsync(pipeName, new GatekeeperIpcRequest("request_lock", Reason: "PIPE_TEST"), cancellationToken: cts.Token);
+        Assert.True(lockResp.Ok);
+        Assert.Equal("LOCKED", lockResp.Status.State);
+
+        cts.Cancel();
+        await serverTask;
+    }
+
+    [Fact]
+    public async Task DryRunNoOpPrinterGateController_TracksLogicalStateOnly()
+    {
+        var logs = new List<string>();
+        var noop = new DryRunNoOpPrinterGateController(logs.Add);
+        Assert.True(noop.IsLogicallyLocked);
+        Assert.False(await noop.HasPendingUnauthorizedJobsAsync());
+
+        await noop.UnlockQueueAsync();
+        Assert.False(noop.IsLogicallyLocked);
+
+        await noop.LockQueueAsync();
+        Assert.True(noop.IsLogicallyLocked);
+        Assert.Equal(2, logs.Count);
+    }
 }
+

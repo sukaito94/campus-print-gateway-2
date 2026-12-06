@@ -1,0 +1,77 @@
+name: CI & Windows Diagnostics Build
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "refactor/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-and-dotnet-tests:
+    name: Linux Accounting & .NET Core Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install and test linux-accounting
+        run: |
+          python3 -m venv linux-accounting/.venv
+          linux-accounting/.venv/bin/pip install --upgrade pip
+          linux-accounting/.venv/bin/pip install -e "linux-accounting[dev]"
+          linux-accounting/.venv/bin/pytest -v linux-accounting/tests
+
+      - name: Build .NET 10 Gatekeeper solution
+        run: dotnet build windows-gatekeeper/CampusPrint.Gatekeeper.sln -c Release
+
+      - name: Run xUnit and live cross-stack HTTP tests
+        run: dotnet test windows-gatekeeper/CampusPrint.Gatekeeper.sln -c Release --no-build --verbosity normal
+
+  windows-build-and-publish:
+    name: Windows Build & Publish Diagnostics Bundle
+    runs-on: windows-latest
+    needs: linux-and-dotnet-tests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build full Windows Gatekeeper solution
+        run: dotnet build windows-gatekeeper/CampusPrint.Gatekeeper.sln -c Release
+
+      - name: Publish self-contained win-x64 Diagnostics bundle
+        shell: pwsh
+        run: |
+          $bundleDir = "dist/windows-diagnostics-win-x64"
+          dotnet publish windows-gatekeeper/src/CampusPrint.Gatekeeper.Diagnostics/CampusPrint.Gatekeeper.Diagnostics.csproj `
+            -c Release -r win-x64 --self-contained true -o $bundleDir
+          Copy-Item windows-gatekeeper/scripts/*.ps1 -Destination $bundleDir
+          Copy-Item docs/field_validation_matrix.md -Destination $bundleDir
+          & "./$bundleDir/CampusPrint.Gatekeeper.Diagnostics.exe" --help
+
+      - name: Upload Windows Diagnostics artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-diagnostics-win-x64
+          path: dist/windows-diagnostics-win-x64
+          retention-days: 30

@@ -139,21 +139,23 @@ Goal: validate whether printer ACL toggling can actually block a standard Window
 
 ## 4. Current Implementation vs Verification Status
 
-> **Helper Scripts & Synthetic Fixtures:**
+> **Helper Scripts, CI Bundle & Synthetic Fixtures:**
+> - Prebuilt `windows-diagnostics-win-x64` bundle (with `.exe` + `.ps1` + this matrix) is published on GitHub Actions by [.github/workflows/ci.yml](../.github/workflows/ci.yml).
 > - Read-only Windows prereq check: [windows-gatekeeper/scripts/verify-field-prereqs.ps1](../windows-gatekeeper/scripts/verify-field-prereqs.ps1)
 > - Matrix A automated capture wrapper: [windows-gatekeeper/scripts/run-matrix-a-capture.ps1](../windows-gatekeeper/scripts/run-matrix-a-capture.ps1)
 > - Synthetic roster fixtures (for smoke tests): [samples/sample_roster.csv](../samples/sample_roster.csv) and [samples/sample_roster_card_replacement.csv](../samples/sample_roster_card_replacement.csv)
 
 | Component / Requirement | Implemented | Automatically Verified (Dev Environment) | Pending Windows + HP M751 Field Test |
 |---|---|---|---|
-| Linux SQLite ledger (`students`, `student_cards`, `raw_print_events`, `confirmed_charges`, `adjustments`, `exceptions`, `balances` view) | Yes | Yes (`pytest`, all tests passed) | Production sizing & backup schedule |
+| Linux SQLite ledger (`students`, `student_cards`, `raw_print_events`, `confirmed_charges`, `adjustments`, `exceptions`, `balances` view) | Yes | Yes (`pytest`, 13/13 passed) | Production sizing & backup schedule |
 | Roster CSV import/update & card replacement preserving `student_id` history | Yes | Yes (`test_roster_import.py`) | Real department CSV format check |
-| Station API auth (`scrypt` hashed keys, activate/deactivate), ops CLI, `reject-event`, WAL-safe `backup-db` + TLS/systemd/Docker templates | Yes | Yes (`test_station_auth_and_privacy.py`, `test_ops_and_backup.py`, Docker container smoke test) | Production TLS / reverse proxy setup |
+| Station API auth (`scrypt` hashed keys, activate/deactivate), ops CLI, `verify-batch`, `reject-event`, WAL-safe `backup-db` + TLS/systemd/Docker templates | Yes | Yes (`test_station_auth_and_privacy.py`, `test_ops_and_backup.py`, Docker container smoke test) | Production TLS / reverse proxy setup |
 | Idempotent `/usage-events` (`200` duplicate ignore, `409` conflict exception) & raw-vs-confirmed separation | Yes | Yes (`test_idempotent_events_and_verification.py`) | Tariff policy approval (`policy_version`) |
 | Negative balance continuation, settlement CSV & unverified raw CSV export | Yes | Yes (`test_negative_balance_and_settlement.py`, `test_ops_and_backup.py`, `LiveLinuxIntegrationTests`) | School administrative collection rules |
-| Windows `LOCKED` / `UNLOCKED` / `DRAINING` state machine, immutable job binding, IPC dispatcher & worker coordinator | Yes (`Core`) | Yes (`GatekeeperStateMachineTests`, `IpcAndCoordinatorTests`) | Integration with live Windows Service host + NFC reader UI |
+| Windows `LOCKED` / `UNLOCKED` / `DRAINING` state machine, immutable job binding, Named Pipe IPC, worker coordinator & `Service` host skeleton | Yes (`Core` + `Service` skeleton) | Yes (`GatekeeperStateMachineTests`, `IpcAndCoordinatorTests` incl. Named Pipe E2E; `Service` published `win-x64`) | Integration with live Windows Service host + real `IPrinterGateController` + NFC UI |
 | Windows SQLite Outbox, persisted `event_uid`, offline cache unlock, restart recovery | Yes (`Core`) | Yes (`OutboxAndRestartRecoveryTests`, `LiveLinuxIntegrationTests`) | Live power-loss test on kiosk PC |
 | Cross-stack C# -> FastAPI HTTP end-to-end & real offline outage recovery | Yes | Yes (`LiveLinuxIntegrationTests`) | Production LAN latency / firewall check |
 | Windows Spooler `JOB_INFO_2W` + `DEVMODEW` watcher & Event 307 XML reader (privacy-safe) | Yes (`Diagnostics`, published `win-x64`) | Partial (XML stripping, SDDL helper, CSV correlator tested via xUnit; `win-x64` publish verified) | **Required:** Live Matrix A test on Windows + HP M751 driver |
 | Printer SDDL ACL backup, dry-run/apply test-lock & restore tool | Yes (`Diagnostics` + `Core`) | Partial (SDDL parser, SHA-256 backup check, `RemoveAllow`/`DenySid` guards tested via xUnit) | **Required:** Live Matrix B test under Windows standard user + HP M751 |
+
 

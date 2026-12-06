@@ -40,6 +40,8 @@ python -m campus_print_accounting serve --db ./accounting.db --host 127.0.0.1 --
 python -m campus_print_accounting list-unverified --db ./accounting.db
 python -m campus_print_accounting export-unverified-csv --db ./accounting.db --output ./unverified.csv
 python -m campus_print_accounting verify-event --db ./accounting.db --event-uid <UUID> --period-id 2026-fall --verified-units 4 --policy-version v1 --verified-by admin
+python -m campus_print_accounting verify-batch --db ./accounting.db --csv ./unverified_reviewed.csv --verified-by admin --policy-version v1 --dry-run
+python -m campus_print_accounting verify-batch --db ./accounting.db --csv ./unverified_reviewed.csv --verified-by admin --policy-version v1
 python -m campus_print_accounting reject-event --db ./accounting.db --event-uid <UUID> --reason "Cancelled before output" --reviewed-by admin
 python -m campus_print_accounting export-settlement --db ./accounting.db --period-id 2026-fall --output ./settlement.csv
 
@@ -51,6 +53,8 @@ python -m campus_print_accounting list-exceptions --db ./accounting.db --status 
 python -m campus_print_accounting resolve-exception --db ./accounting.db --exception-id 1 --resolution "Verified manually" --reviewed-by admin
 python -m campus_print_accounting backup-db --db ./accounting.db --output ./backups/accounting_bak.db
 ```
+
+For full day-to-day operational procedures, see [Operator Runbook](../docs/operator_runbook.md).
 
 ## Production Deployment Templates (Recommended Native systemd + TLS)
 

@@ -26,6 +26,7 @@ from .services import (
     resolve_exception,
     set_station_active,
     verify_and_post_event,
+    verify_batch_csv,
 )
 
 
@@ -89,6 +90,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--verified-by", required=True)
     p_ver.add_argument("--method", default="OPERATOR_CONFIRMED")
     p_ver.add_argument("--notes", default=None)
+
+    p_vbatch = sub.add_parser("verify-batch", help="Atomically verify/reject raw events from reviewed CSV")
+    p_vbatch.add_argument("--db", required=True)
+    p_vbatch.add_argument("--csv", required=True)
+    p_vbatch.add_argument("--verified-by", default=None, help="Default verified_by if omitted in CSV")
+    p_vbatch.add_argument("--policy-version", default=None, help="Default policy_version if omitted in CSV")
+    p_vbatch.add_argument("--method", default="OPERATOR_CONFIRMED")
+    p_vbatch.add_argument("--dry-run", action="store_true", help="Validate batch without modifying DB")
 
     p_rej = sub.add_parser("reject-event", help="Reject an unverified raw event without charging")
     p_rej.add_argument("--db", required=True)
@@ -211,6 +220,18 @@ def main(argv: list[str] | None = None) -> int:
                     notes=args.notes,
                 )
                 print(json.dumps({"charge_id": charge_id, "event_uid": args.event_uid}))
+                return 0
+
+            if args.command == "verify-batch":
+                res = verify_batch_csv(
+                    conn,
+                    csv_path=args.csv,
+                    default_verified_by=args.verified_by,
+                    default_policy_version=args.policy_version,
+                    default_method=args.method,
+                    dry_run=args.dry_run,
+                )
+                print(json.dumps(res))
                 return 0
 
             if args.command == "reject-event":

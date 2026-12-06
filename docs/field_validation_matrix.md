@@ -1,0 +1,153 @@
+# Field Validation Matrix & Windows Diagnostics Guide
+
+This document defines the exact commands and on-site verification matrices required on a real **Windows workstation (standard user + admin elevation for ACL test only)** connected to the target **HP Color LaserJet Enterprise M751**.
+
+> **Important safety rule:** The diagnostics tool never modifies printer settings automatically. All mutating `acl` commands (`test-lock`, `restore`) default to `--dry-run` and require both `--apply` and a SHA-256 verified `--backup-file`.
+
+---
+
+## 1. Build & Prepare Field Diagnostic Binary
+
+On a development machine or the Windows test host (with .NET 10 SDK installed):
+
+```powershell
+cd windows-gatekeeper
+dotnet publish src\CampusPrint.Gatekeeper.Diagnostics\CampusPrint.Gatekeeper.Diagnostics.csproj -c Release -r win-x64 --self-contained false -o .\publish\diagnostics
+```
+
+Or run directly with `dotnet run --project src\CampusPrint.Gatekeeper.Diagnostics -- <args>`.
+
+Verify Windows Event Log channel is enabled before testing Event 307:
+
+```powershell
+wevtutil gl Microsoft-Windows-PrintService/Operational
+# If enabled: false, enable in an elevated PowerShell prompt:
+wevtutil sl Microsoft-Windows-PrintService/Operational /e:true
+```
+
+---
+
+## 2. Exact Field Diagnostic Commands
+
+Replace `"HP Color LaserJet M751"` with the exact Windows printer queue name shown in `Get-Printer`.
+
+### 2.1 Capture Raw Spooler + Event 307 + Side-by-Side CSV
+
+```powershell
+# Terminal 1 (leave running while performing Matrix A test prints):
+.\CampusPrint.Gatekeeper.Diagnostics.exe watch-spooler `
+  --printer "HP Color LaserJet M751" `
+  --output .\field_data\spooler.jsonl
+
+# After finishing Matrix A test prints (press Ctrl+C in Terminal 1), export Event 307 records:
+.\CampusPrint.Gatekeeper.Diagnostics.exe read-event307 `
+  --printer "HP Color LaserJet M751" `
+  --since-minutes 120 `
+  --output .\field_data\event307.jsonl
+
+# Generate side-by-side comparison CSV (never computes TotalPages * dmCopies):
+.\CampusPrint.Gatekeeper.Diagnostics.exe correlate `
+  --spooler .\field_data\spooler.jsonl `
+  --event307 .\field_data\event307.jsonl `
+  --output .\field_data\comparison.csv
+```
+
+Fill in the `physical_sheets_observed_by_tester` and `notes` columns manually after checking the physical paper tray output.
+
+### 2.2 Safe Printer ACL Inspection, Backup, Test-Lock & Restore
+
+```powershell
+# Step 1: Read-only inspection of current SDDL and parsed DACL ACEs
+.\CampusPrint.Gatekeeper.Diagnostics.exe acl inspect `
+  --printer "HP Color LaserJet M751"
+
+# Step 2: Mandatory backup (stores original DACL SDDL + SHA-256 checksum)
+.\CampusPrint.Gatekeeper.Diagnostics.exe acl backup `
+  --printer "HP Color LaserJet M751" `
+  --backup-file .\field_data\m751_acl_backup.json
+
+# Step 3a: Dry-run preview (default) using remove-allow mode
+.\CampusPrint.Gatekeeper.Diagnostics.exe acl test-lock `
+  --printer "HP Color LaserJet M751" `
+  --backup-file .\field_data\m751_acl_backup.json `
+  --mode remove-allow `
+  --target-sid WD,BU
+
+# Step 3b: Apply test-lock (elevated Admin prompt only; verify backup exists first!)
+.\CampusPrint.Gatekeeper.Diagnostics.exe acl test-lock `
+  --printer "HP Color LaserJet M751" `
+  --backup-file .\field_data\m751_acl_backup.json `
+  --mode remove-allow `
+  --target-sid WD,BU `
+  --apply
+
+# Step 4: Dry-run and apply exact restore immediately after Matrix B tests
+.\CampusPrint.Gatekeeper.Diagnostics.exe acl restore `
+  --printer "HP Color LaserJet M751" `
+  --backup-file .\field_data\m751_acl_backup.json
+.\CampusPrint.Gatekeeper.Diagnostics.exe acl restore `
+  --printer "HP Color LaserJet M751" `
+  --backup-file .\field_data\m751_acl_backup.json `
+  --apply
+
+# Step 5: Confirm restored SDDL matches Step 1
+.\CampusPrint.Gatekeeper.Diagnostics.exe acl inspect `
+  --printer "HP Color LaserJet M751"
+```
+
+*(If `remove-allow` still permits standard-user printing due to an inherited/group ALLOW ACE, repeat Step 3 with `--mode deny-sid --target-sid BU` or the specific standard kiosk account SID, then immediately restore with Step 4.)*
+
+---
+
+## 3. Field Test Matrices
+
+### Matrix A — Page / Copy / Duplex / Color / Cancel / Jam Counting Verification
+
+Goal: determine what `JOB_INFO_2W` (`TotalPages`, `PagesPrinted`), `DEVMODEW` (`dmCopies`, `dmDuplex`, `dmColor`), Event 307 (`PagesPrinted`), and M751 physical output actually report. **Do NOT assume `TotalPages * dmCopies` is reliable.**
+
+| Case | Application | Logical Pages | Copies | Duplex | Color | Special Action | Check in `comparison.csv` vs Physical Output |
+|---|---|---|---|---|---|---|---|
+| A1 | Word | 3 | 1 | Simplex | BW | Normal | Does `TotalPages` == `Event307` == 3? |
+| A2 | Word | 3 | 3 | Simplex | BW | Normal | Does driver emit `TotalPages=3, dmCopies=3` or `TotalPages=9, dmCopies=1`? What does Event 307 report? |
+| A3 | Adobe Reader / Edge PDF | 4 | 2 | Duplex | BW | Normal | Compare `Event307Pages` vs physical sheets (4 vs 8 impressions vs 4 sheets). |
+| A4 | Chrome (HTML/PDF) | 3 (2 BW + 1 Color) | 1 | Simplex | Auto/Color | Normal | Verify whether Windows/M751 queue separation (`M751-BW` vs `M751-Color`) is required for tariff accuracy. |
+| A5 | Word | 5 | 2 | Duplex | Color | Cancel mid-print on printer/Windows | Record what Spooler `PagesPrinted`, status flags, and Event 307 report vs sheets actually ejected. |
+| A6 | Word | 6 | 1 | Simplex | BW | Simulate out-of-paper / jam recovery | Verify whether retry creates a second `windows_job_id` or inflates Event 307. |
+
+### Matrix B — Standard-User Printer ACL & Gate Interception Verification
+
+Goal: validate whether printer ACL toggling can actually block a standard Windows user from submitting jobs—and test bypass paths. **Do not treat ACL refresh or job deletion as reliable until every row passes.**
+
+| Case | Test Scenario | Expected Pass Criterion | Observe & Record |
+|---|---|---|---|
+| B1 | Standard user prints while ACL is `remove-allow` locked | App shows access denied or job never enters spooler; 0 sheets leave M751 | Check if any ACE (`Authenticated Users` `AU`, custom group) still grants print. |
+| B2 | Standard user prints while ACL is `deny-sid` locked | Print fails immediately without spooling to M751 | Confirm Administrator session is not permanently locked out (`acl restore --apply` works). |
+| B3 | App has print dialog open BEFORE lock flips from `UNLOCKED` to `LOCKED` | Submitting after lock is blocked or caught without charging next user | Test Word / Chrome kept open across lock transition. |
+| B4 | Standard user tries adding a second IP/WSD/IPP printer pointing to M751 | Blocked by Windows standard-user policy + network/printer ACL | Verify if `SeLoadDriverPrivilege` / Point-and-Print allows bypass. |
+| B5 | Direct network bypass (laptop/phone via RAW 9100, IPP 631, LPR 515, AirPrint) | Network/M751 ACL allows ONLY approved kiosk IP(s) | Record which M751 ports remain open from student subnet. |
+| B6 | Post-test restore | `acl inspect` SDDL matches pre-test backup SHA-256 exactly | Confirm normal printing works again. |
+
+### Matrix C — On-Site Operational Flow Checks
+
+| Case | Scenario | Verification |
+|---|---|---|
+| C1 | Two-user switch (Student A still printing -> Student B swipes) | Confirm station stays `DRAINING`, Student B cannot start until A finishes, and A's job stays billed to A. |
+| C2 | Linux accounting server unreachable during swipe & print | Confirm cached student unlocks (`OFFLINE_CACHE`), job stores in local outbox, and catch-up sync posts once Linux returns without duplicating `event_uid`. |
+| C3 | Student with negative confirmed balance swipes | Confirm Linux `/authorize` returns `allowed=true` and printing proceeds normally. |
+
+---
+
+## 4. Current Implementation vs Verification Status
+
+| Component / Requirement | Implemented | Automatically Verified (Dev Environment) | Pending Windows + HP M751 Field Test |
+|---|---|---|---|
+| Linux SQLite ledger (`students`, `student_cards`, `raw_print_events`, `confirmed_charges`, `adjustments`, `exceptions`, `balances` view) | Yes | Yes (`pytest`, 9/9 passed) | Production sizing & backup schedule |
+| Roster CSV import/update & card replacement preserving `student_id` history | Yes | Yes (`test_roster_import.py`) | Real department CSV format check |
+| Station API auth (`scrypt` hashed keys) & privacy enforcement (`extra="forbid"`) | Yes | Yes (`test_station_auth_and_privacy.py`) | Production TLS / reverse proxy setup |
+| Idempotent `/usage-events` (`200` duplicate ignore, `409` conflict exception) & raw-vs-confirmed separation | Yes | Yes (`test_idempotent_events_and_verification.py`) | Tariff policy approval (`policy_version`) |
+| Negative balance continuation & settlement CSV export | Yes | Yes (`test_negative_balance_and_settlement.py`, `LiveLinuxIntegrationTests`) | School administrative collection rules |
+| Windows `LOCKED` / `UNLOCKED` / `DRAINING` state machine & immutable job binding | Yes (`Core`) | Yes (`GatekeeperStateMachineTests`) | Integration with live Windows Service host + NFC reader UI |
+| Windows SQLite Outbox, persisted `event_uid`, offline cache unlock, restart recovery | Yes (`Core`) | Yes (`OutboxAndRestartRecoveryTests`, `LiveLinuxIntegrationTests`) | Live power-loss test on kiosk PC |
+| Cross-stack C# -> FastAPI HTTP end-to-end & real offline outage recovery | Yes | Yes (`LiveLinuxIntegrationTests`) | Production LAN latency / firewall check |
+| Windows Spooler `JOB_INFO_2W` + `DEVMODEW` watcher & Event 307 XML reader (privacy-safe) | Yes (`Diagnostics`, compiled `net10.0-windows`) | Partial (XML stripping, SDDL helper, CSV correlator tested via xUnit; binary built on Linux) | **Required:** Live Matrix A test on Windows + HP M751 driver |
+| Printer SDDL ACL backup, dry-run/apply test-lock & restore tool | Yes (`Diagnostics` + `Core`) | Partial (SDDL parser, SHA-256 backup check, `RemoveAllow`/`DenySid` guards tested via xUnit) | **Required:** Live Matrix B test under Windows standard user + HP M751 |

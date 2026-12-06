@@ -36,3 +36,13 @@ Legacy gateway, helper, SQL and test scripts remain for historical reference, no
 - [HP SJA configuration](https://support.hp.com/gb-en/document/ish_7139281-5186749-16)
 - [HP SJA usage](https://support.hp.com/au-en/document/ish_4629697-7491669-16)
 - [HP FutureSmart scheduled user statistics email](https://support.hp.com/my-en/document/ish_6894626-6894815-16)
+
+## Windows Gatekeeper + Linux Accounting Implementation (Working Branch)
+
+Building on the accounting-only boundaries above (metadata-only Linux, negative balances allowed without print blocking, and raw-vs-confirmed separation), this branch implements:
+
+- [Linux Accounting Core](linux-accounting/README.md): Python 3 + FastAPI + SQLite ledger (`roster CSV import/update`, `station auth`, `idempotent /usage-events`, `negative-balance authorize`, `explicit verify-event`, and `settlement CSV export`).
+- [Windows Gatekeeper Core & Diagnostics](windows-gatekeeper/README.md): .NET 10 LTS `LOCKED`/`UNLOCKED`/`DRAINING` state machine, persistent SQLite Outbox (`event_uid` preserved across retries and restart recovery), offline roster cache unlock, and safe Windows Spooler / Event 307 / SDDL ACL field diagnostic CLI.
+- [Architecture Decisions](docs/architecture_decisions.md): Design choices, invariants, and boundaries extending PR #12.
+- [Field Validation Matrix & Commands](docs/field_validation_matrix.md): Exact Windows + HP M751 field test commands, Matrices A/B/C, and implemented vs. pending-hardware verification status.
+

@@ -74,3 +74,22 @@ received-samples/
 .env
 .env.*
 !.env.example
+
+# Python build / test / virtualenv
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.egg-info/
+
+# .NET build / test outputs
+bin/
+obj/
+TestResults/
+
+# SQLite WAL / SHM sidecar files
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+

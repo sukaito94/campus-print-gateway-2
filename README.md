@@ -2,7 +2,7 @@
 
 > **目前分支狀態**：`feat/windows-gatekeeper-accounting`（基於 PR #12 `refactor/hp-m751-accounting-only` 延伸實作；`main` 仍保留原樣）。  
 > **目標印表機**：HP Color LaserJet Enterprise M751（先前觀測裝置識別碼 `094957`，請於現場複核）。  
-> **目前階段**：**Linux 帳本核心 + Windows Gatekeeper 核心邏輯 + Windows 現場診斷 CLI 已完成並通過開發機自動化測試；真實 Windows + HP M751 實機驗證待進行。**
+> **目前階段**：**等待現場實機驗證（Pending Windows + HP M751 Field Validation）** — 軟體核心、診斷工具、維運手冊與 CI 皆已完成並自動驗證通過；**外部實測交由下一位接手人員處理，請先看 [HANDOFF.md](HANDOFF.md)。**
 
 ---
 
@@ -50,6 +50,7 @@
 
 | 路徑 | 狀態 | 說明 |
 |---|---|---|
+| [HANDOFF.md](HANDOFF.md) | **交接入口** | 軟體基線總結、現場實測待辦清單與實機驗證 Sign-off 回填表 |
 | [linux-accounting/](linux-accounting/README.md) | **現役實作** | Python 3.12 + FastAPI + SQLite WAL 帳本核心、API、維運／批次核銷 CLI、`systemd`/Caddy/備份腳本與選配 Dockerfile |
 | [windows-gatekeeper/](windows-gatekeeper/README.md) | **現役實作** | .NET 10 LTS：`Core`（狀態機、SQLite Outbox、同步、Named Pipe IPC 與協作器）、`Service`（Windows Service 宿主骨架，待接實測閘門）、`Diagnostics`（Spooler/Event 307/安全 ACL 工具）、xUnit 測試與 PowerShell 輔助腳本 |
 | [docs/architecture_decisions.md](docs/architecture_decisions.md) | **現役文件** | 從 PR #12 延伸至 Windows Gatekeeper 的架構決策與不變量 |

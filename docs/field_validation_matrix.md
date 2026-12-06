@@ -1,5 +1,7 @@
 # Field Validation Matrix & Windows Diagnostics Guide
 
+**Status: PENDING REAL-HARDWARE FIELD VALIDATION (Windows + HP M751) — Handed off via [HANDOFF.md](../HANDOFF.md).**
+
 This document defines the exact commands and on-site verification matrices required on a real **Windows workstation (standard user + admin elevation for ACL test only)** connected to the target **HP Color LaserJet Enterprise M751**.
 
 > **Important safety rule:** The diagnostics tool never modifies printer settings automatically. All mutating `acl` commands (`test-lock`, `restore`) default to `--dry-run` and require both `--apply` and a SHA-256 verified `--backup-file`.

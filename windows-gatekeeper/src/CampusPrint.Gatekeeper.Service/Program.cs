@@ -27,7 +27,10 @@ builder.Services.AddSingleton(new GatekeeperOptions
     IdleTimeout = TimeSpan.FromSeconds(Math.Max(5, config.IdleTimeoutSeconds)),
     MaxSessionTtl = TimeSpan.FromSeconds(Math.Max(15, config.MaxSessionTtlSeconds)),
     DefaultSyncBackoffBase = TimeSpan.FromSeconds(5),
-    MaxSyncBackoff = TimeSpan.FromMinutes(5)
+    MaxSyncBackoff = TimeSpan.FromMinutes(5),
+    DrainStallTimeout = TimeSpan.FromMinutes(Math.Max(1, config.DrainStallTimeoutMinutes)),
+    MaxFailedUnlockAttempts = Math.Max(0, config.MaxFailedUnlockAttempts),
+    FailedUnlockCooldown = TimeSpan.FromSeconds(Math.Max(0, config.FailedUnlockCooldownSeconds))
 });
 
 builder.Services.AddSingleton(sp =>

@@ -57,7 +57,7 @@ public sealed class GatekeeperIpcHostedService : BackgroundService
         return NamedPipeServerStreamAcl.Create(
             pipeName,
             PipeDirection.InOut,
-            maxNumberOfServerInstances: 4,
+            maxNumberOfServerInstances: NamedPipeIpcServer.MaxServerInstances,
             PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous,
             inBufferSize: 4096,

@@ -30,12 +30,7 @@ public sealed class HttpLinuxAccountingClient : ILinuxAccountingClient
                 new AuthorizeRequest(stationId, cardUid),
                 cancellationToken);
 
-            if ((int)resp.StatusCode >= 500)
-            {
-                throw new LinuxUnavailableException($"Linux server returned {(int)resp.StatusCode}");
-            }
-
-            resp.EnsureSuccessStatusCode();
+            await EnsureAcceptedAsync(resp, cancellationToken);
             var body = await resp.Content.ReadFromJsonAsync<AuthorizeResponse>(cancellationToken: cancellationToken);
             return body ?? throw new LinuxUnavailableException("Empty authorize response body");
         }
@@ -46,6 +41,10 @@ public sealed class HttpLinuxAccountingClient : ILinuxAccountingClient
         catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             throw new LinuxUnavailableException("Linux authorize request timed out", ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new LinuxUnavailableException("Invalid JSON response from Linux server", ex);
         }
     }
 
@@ -60,12 +59,7 @@ public sealed class HttpLinuxAccountingClient : ILinuxAccountingClient
         try
         {
             using var resp = await _http.GetAsync(uri, cancellationToken);
-            if ((int)resp.StatusCode >= 500)
-            {
-                throw new LinuxUnavailableException($"Linux server returned {(int)resp.StatusCode}");
-            }
-
-            resp.EnsureSuccessStatusCode();
+            await EnsureAcceptedAsync(resp, cancellationToken);
             var body = await resp.Content.ReadFromJsonAsync<RosterSnapshotResponse>(cancellationToken: cancellationToken);
             return body ?? throw new LinuxUnavailableException("Empty roster snapshot body");
         }
@@ -76,6 +70,10 @@ public sealed class HttpLinuxAccountingClient : ILinuxAccountingClient
         catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             throw new LinuxUnavailableException("Linux roster snapshot request timed out", ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new LinuxUnavailableException("Invalid JSON response from Linux server", ex);
         }
     }
 
@@ -93,12 +91,7 @@ public sealed class HttpLinuxAccountingClient : ILinuxAccountingClient
                     $"Linux reported 409 conflict for event {payload.EventUid}: {conflictBody}");
             }
 
-            if ((int)resp.StatusCode >= 500)
-            {
-                throw new LinuxUnavailableException($"Linux server returned {(int)resp.StatusCode}");
-            }
-
-            resp.EnsureSuccessStatusCode();
+            await EnsureAcceptedAsync(resp, cancellationToken);
             var ack = await resp.Content.ReadFromJsonAsync<UsageEventAck>(cancellationToken: cancellationToken);
             return ack ?? throw new LinuxUnavailableException("Empty usage-event ack body");
         }
@@ -123,12 +116,7 @@ public sealed class HttpLinuxAccountingClient : ILinuxAccountingClient
         try
         {
             using var resp = await _http.PostAsJsonAsync("/api/v1/stations/heartbeat", payload, cancellationToken);
-            if ((int)resp.StatusCode >= 500)
-            {
-                throw new LinuxUnavailableException($"Linux server returned {(int)resp.StatusCode}");
-            }
-
-            resp.EnsureSuccessStatusCode();
+            await EnsureAcceptedAsync(resp, cancellationToken);
             var ack = await resp.Content.ReadFromJsonAsync<HeartbeatAck>(cancellationToken: cancellationToken);
             return ack ?? throw new LinuxUnavailableException("Empty heartbeat ack body");
         }
@@ -140,5 +128,36 @@ public sealed class HttpLinuxAccountingClient : ILinuxAccountingClient
         {
             throw new LinuxUnavailableException("Linux heartbeat request timed out", ex);
         }
+        catch (JsonException ex)
+        {
+            throw new LinuxUnavailableException("Invalid JSON response from Linux server", ex);
+        }
+    }
+
+    /// <summary>
+    /// 5xx / 408 / 429 mean "try again later" (treated as offline). Any other non-success status means
+    /// Linux answered and refused; that must surface as <see cref="LinuxRequestRejectedException"/>
+    /// instead of being mistaken for an outage (which would enable the offline roster fallback).
+    /// </summary>
+    private static async Task EnsureAcceptedAsync(HttpResponseMessage resp, CancellationToken cancellationToken)
+    {
+        var code = (int)resp.StatusCode;
+        if (resp.IsSuccessStatusCode)
+        {
+            return;
+        }
+
+        if (code >= 500 || code == 408 || code == 429)
+        {
+            throw new LinuxUnavailableException($"Linux server returned {code}");
+        }
+
+        var body = await resp.Content.ReadAsStringAsync(cancellationToken);
+        if (body.Length > 500)
+        {
+            body = body[..500];
+        }
+
+        throw new LinuxRequestRejectedException(code, $"Linux server rejected request with HTTP {code}: {body}");
     }
 }

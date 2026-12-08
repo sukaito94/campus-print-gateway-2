@@ -9,6 +9,18 @@ public sealed record GatekeeperOptions
     public TimeSpan MaxSessionTtl { get; init; } = TimeSpan.FromMinutes(3);
     public TimeSpan DefaultSyncBackoffBase { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan MaxSyncBackoff { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// DRAINING with no telemetry progress for this long (stuck/paused job, missed completion event)
+    /// abandons the remaining in-flight jobs to the outbox as INTERRUPTED_BY_DRAIN_TIMEOUT and locks,
+    /// so one stuck job cannot keep the station unusable for everyone after.
+    /// </summary>
+    public TimeSpan DrainStallTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>Denied unlocks (unknown/inactive card) allowed within <see cref="FailedUnlockWindow"/>.</summary>
+    public int MaxFailedUnlockAttempts { get; init; } = 5;
+    public TimeSpan FailedUnlockWindow { get; init; } = TimeSpan.FromMinutes(1);
+    public TimeSpan FailedUnlockCooldown { get; init; } = TimeSpan.FromMinutes(1);
 }
 
 public sealed record RosterEntry(
@@ -145,7 +157,8 @@ public enum UnlockOutcome
     AlreadyUnlockedSameUser,
     Denied,
     BlockedDraining,
-    BlockedQueueNotEmpty
+    BlockedQueueNotEmpty,
+    Throttled
 }
 
 public sealed record UnlockResult(

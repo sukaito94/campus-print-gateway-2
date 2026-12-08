@@ -481,7 +481,9 @@ def get_roster_snapshot(conn: sqlite3.Connection, since_version: int | None = No
     version = int(meta["version"]) if meta else 0
     updated_at = str(meta["updated_at"]) if meta else utc_now_iso()
 
-    if since_version is not None and since_version >= version:
+    # Exact match only: after a DB restore the server version can be LOWER than a station's cached
+    # version, and the station must then receive the full snapshot instead of keeping a stale cache.
+    if since_version is not None and since_version == version:
         return RosterSnapshotResponse(
             roster_version=version,
             updated_at=updated_at,
@@ -612,7 +614,7 @@ def ingest_usage_event(
         status_upper = event.raw_job_status.upper()
         abnormal_status = any(
             marker in status_upper
-            for marker in ("INTERRUPTED_BY_RESTART", "ERROR", "CANCEL", "RESTART")
+            for marker in ("INTERRUPTED", "ERROR", "CANCEL", "RESTART")
         )
 
         exception_reason: str | None = None
@@ -737,6 +739,26 @@ def list_unverified_events(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def _ensure_event_in_period(conn: sqlite3.Connection, event_uid: str, period_id: str, row_label: str = "") -> None:
+    """Refuse to post a charge into a period whose window does not contain the job's acceptance time."""
+    row = conn.execute(
+        """
+        SELECT r.job_accepted_at, p.starts_at, p.ends_at
+        FROM raw_print_events r, periods p
+        WHERE r.event_uid = ? AND p.period_id = ?;
+        """,
+        (event_uid, period_id),
+    ).fetchone()
+    if row is None:
+        return  # missing event/period is reported by the caller
+    accepted = str(row["job_accepted_at"])
+    if not (str(row["starts_at"]) <= accepted < str(row["ends_at"])):
+        raise VerificationError(
+            f"{row_label}event {event_uid!r} was accepted at {accepted}, outside period {period_id!r} "
+            f"[{row['starts_at']}, {row['ends_at']}); post it to the matching period or use an adjustment"
+        )
+
+
 def verify_and_post_event(
     conn: sqlite3.Connection,
     event_uid: str,
@@ -779,6 +801,7 @@ def verify_and_post_event(
             )
         if conn.execute("SELECT 1 FROM periods WHERE period_id = ?;", (period_id,)).fetchone() is None:
             raise PeriodNotFoundError(f"Period {period_id!r} not found")
+        _ensure_event_in_period(conn, event_uid, period_id)
 
         cur = conn.execute(
             """
@@ -1319,6 +1342,7 @@ def verify_batch_csv(
                     )
                 if conn.execute("SELECT 1 FROM periods WHERE period_id = ?;", (op["period_id"],)).fetchone() is None:
                     raise PeriodNotFoundError(f"Row {op['row']}: period {op['period_id']!r} not found")
+                _ensure_event_in_period(conn, event_uid, op["period_id"], row_label=f"Row {op['row']}: ")
 
                 if not dry_run:
                     cur = conn.execute(
@@ -1413,25 +1437,28 @@ def backup_sqlite_db(db_path: str | Path, output_path: str | Path) -> dict[str, 
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp_dst = dst.with_name(f".{dst.name}.tmp.{secrets.token_hex(4)}")
 
-    src_conn = connect_db(src)
-    dst_conn = sqlite3.connect(str(tmp_dst))
     try:
-        src_conn.backup(dst_conn)
-    finally:
-        dst_conn.close()
-        src_conn.close()
+        src_conn = connect_db(src)
+        dst_conn = sqlite3.connect(str(tmp_dst))
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
 
-    verify_conn = sqlite3.connect(f"file:{tmp_dst}?mode=ro", uri=True)
-    try:
-        chk = verify_conn.execute("PRAGMA integrity_check;").fetchone()
-        status = str(chk[0]) if chk else "unknown"
+        verify_conn = sqlite3.connect(f"file:{tmp_dst}?mode=ro", uri=True)
+        try:
+            chk = verify_conn.execute("PRAGMA integrity_check;").fetchone()
+            status = str(chk[0]) if chk else "unknown"
+        finally:
+            verify_conn.close()
         if status.lower() != "ok":
-            tmp_dst.unlink(missing_ok=True)
             raise AccountingError(f"Backup SQLite integrity_check failed: {status}")
-    finally:
-        verify_conn.close()
 
-    tmp_dst.replace(dst)
+        tmp_dst.replace(dst)
+    except BaseException:
+        tmp_dst.unlink(missing_ok=True)
+        raise
     return {
         "source": str(src),
         "backup": str(dst),

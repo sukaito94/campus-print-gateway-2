@@ -42,6 +42,11 @@ public sealed class OutboxSyncWorker
         {
             return false;
         }
+        catch (LinuxRequestRejectedException)
+        {
+            // e.g. station deactivated: keep the existing cache; the engine denies online unlocks anyway.
+            return false;
+        }
     }
 
     public async Task<SyncBatchSummary> FlushOnceAsync(int maxBatch = 50, CancellationToken cancellationToken = default)
@@ -83,17 +88,41 @@ public sealed class OutboxSyncWorker
             }
             catch (LinuxUnavailableException ex)
             {
-                var exp = Math.Min(item.RetryCount, 6);
-                var delay = TimeSpan.FromTicks(_options.DefaultSyncBackoffBase.Ticks * (1L << exp));
-                if (delay > _options.MaxSyncBackoff)
-                {
-                    delay = _options.MaxSyncBackoff;
-                }
-                _store.MarkOutboxRetry(item.EventUid, _clock.UtcNow + delay, ex.Message);
+                ScheduleRetry(item, ex.Message);
+                retried++;
+            }
+            catch (LinuxRequestRejectedException ex) when (ex.IsCredentialProblem)
+            {
+                // 401/403: an operator can re-activate the station or fix the key; keep the event.
+                ScheduleRetry(item, ex.Message);
+                retried++;
+            }
+            catch (LinuxRequestRejectedException ex)
+            {
+                // e.g. 422: the same payload will never be accepted; park it for manual review
+                // instead of retrying forever.
+                _store.MarkOutboxConflict(item.EventUid, ex.Message);
+                conflicts++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Never leave a claimed item stuck in SENDING until the next service restart.
+                ScheduleRetry(item, $"{ex.GetType().Name}: {ex.Message}");
                 retried++;
             }
         }
 
         return new SyncBatchSummary(batch.Count, sent, retried, conflicts);
+    }
+
+    private void ScheduleRetry(OutboxRecord item, string error)
+    {
+        var exp = Math.Min(item.RetryCount, 6);
+        var delay = TimeSpan.FromTicks(_options.DefaultSyncBackoffBase.Ticks * (1L << exp));
+        if (delay > _options.MaxSyncBackoff)
+        {
+            delay = _options.MaxSyncBackoff;
+        }
+        _store.MarkOutboxRetry(item.EventUid, _clock.UtcNow + delay, error);
     }
 }

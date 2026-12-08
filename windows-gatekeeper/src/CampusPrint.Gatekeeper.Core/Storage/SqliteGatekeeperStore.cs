@@ -508,73 +508,7 @@ public sealed class SqliteGatekeeperStore
                 closedSessions = closeCmd.ExecuteNonQuery();
             }
 
-            var orphaned = new List<TrackedJob>();
-            using (var selCmd = conn.CreateCommand())
-            {
-                selCmd.CommandText = """
-                    SELECT event_uid, station_id, session_id, student_id, card_uid, auth_mode,
-                           printer_queue, windows_job_id, count_source, raw_total_pages, raw_pages_printed,
-                           raw_dm_copies, raw_event307_pages, raw_duplex, raw_color_mode, raw_job_status,
-                           accepted_at_utc, observed_at_utc
-                    FROM in_flight_jobs;
-                    """;
-                using var reader = selCmd.ExecuteReader();
-                while (reader.Read())
-                {
-                    orphaned.Add(ReadTrackedJob(reader));
-                }
-            }
-
-            foreach (var job in orphaned)
-            {
-                var countSource = job.Telemetry.CountSource.EndsWith("+RESTART_RECOVERY", StringComparison.Ordinal)
-                    ? job.Telemetry.CountSource
-                    : $"{job.Telemetry.CountSource}+RESTART_RECOVERY";
-
-                var payload = new UsageEventPayload(
-                    EventUid: job.EventUid,
-                    StationId: job.StationId,
-                    SessionId: job.SessionId,
-                    StudentId: job.StudentId,
-                    CardUid: job.CardUid,
-                    AuthMode: job.AuthMode.ToWireString(),
-                    PrinterQueue: job.PrinterQueue,
-                    WindowsJobId: job.WindowsJobId,
-                    CountSource: countSource,
-                    RawTotalPages: job.Telemetry.RawTotalPages,
-                    RawPagesPrinted: job.Telemetry.RawPagesPrinted,
-                    RawDmCopies: job.Telemetry.RawDmCopies,
-                    RawEvent307Pages: job.Telemetry.RawEvent307Pages,
-                    RawDuplex: job.Telemetry.RawDuplex,
-                    RawColorMode: job.Telemetry.RawColorMode,
-                    RawJobStatus: "INTERRUPTED_BY_RESTART",
-                    JobAcceptedAt: job.AcceptedAtUtc,
-                    JobObservedAt: nowUtc);
-
-                var payloadJson = JsonSerializer.Serialize(payload, JsonOptions);
-
-                using var ins = conn.CreateCommand();
-                ins.CommandText = """
-                    INSERT OR IGNORE INTO outbox_events(
-                        event_uid, station_id, payload_json, state, retry_count,
-                        next_attempt_at_utc, last_error, created_at_utc, sent_at_utc
-                    )
-                    VALUES (
-                        $event_uid, $station_id, $payload_json, 'PENDING', 0,
-                        $now_utc, NULL, $now_utc, NULL
-                    );
-                    """;
-                ins.Parameters.AddWithValue("$event_uid", job.EventUid);
-                ins.Parameters.AddWithValue("$station_id", job.StationId);
-                ins.Parameters.AddWithValue("$payload_json", payloadJson);
-                ins.Parameters.AddWithValue("$now_utc", nowText);
-                ins.ExecuteNonQuery();
-            }
-
-            if (orphaned.Count > 0)
-            {
-                ExecNonQuery(conn, "DELETE FROM in_flight_jobs;");
-            }
+            var orphanedCount = PromoteInFlightJobsToOutbox(conn, nowUtc, "INTERRUPTED_BY_RESTART", "+RESTART_RECOVERY");
 
             int resetSending;
             using (var resetCmd = conn.CreateCommand())
@@ -589,13 +523,122 @@ public sealed class SqliteGatekeeperStore
             }
 
             ExecNonQuery(conn, "COMMIT;");
-            return new RecoverySummary(closedSessions, orphaned.Count, resetSending);
+            return new RecoverySummary(closedSessions, orphanedCount, resetSending);
         }
         catch
         {
             ExecNonQuery(conn, "ROLLBACK;");
             throw;
         }
+    }
+
+    /// <summary>
+    /// Moves every in-flight job to the outbox with the given abnormal status, preserving its EventUid
+    /// and immutable bindings, so Linux routes it to EXCEPTION_REVIEW. Returns the number of jobs moved.
+    /// </summary>
+    public int AbandonInFlightJobsToOutbox(DateTimeOffset nowUtc, string rawJobStatus, string countSourceSuffix)
+    {
+        using var conn = OpenConnection();
+        ExecNonQuery(conn, "BEGIN IMMEDIATE;");
+        try
+        {
+            var moved = PromoteInFlightJobsToOutbox(conn, nowUtc, rawJobStatus, countSourceSuffix);
+            ExecNonQuery(conn, "COMMIT;");
+            return moved;
+        }
+        catch
+        {
+            ExecNonQuery(conn, "ROLLBACK;");
+            throw;
+        }
+    }
+
+    /// <summary>Latest telemetry timestamp across in-flight jobs (null when none are in flight).</summary>
+    public DateTimeOffset? GetLatestInFlightObservedAt()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT MAX(observed_at_utc) FROM in_flight_jobs;";
+        var val = cmd.ExecuteScalar();
+        return val is null or DBNull ? null : ParseUtc(Convert.ToString(val, CultureInfo.InvariantCulture)!);
+    }
+
+    private static int PromoteInFlightJobsToOutbox(
+        SqliteConnection conn,
+        DateTimeOffset nowUtc,
+        string rawJobStatus,
+        string countSourceSuffix)
+    {
+        var nowText = FormatUtc(nowUtc);
+        var orphaned = new List<TrackedJob>();
+        using (var selCmd = conn.CreateCommand())
+        {
+            selCmd.CommandText = """
+                SELECT event_uid, station_id, session_id, student_id, card_uid, auth_mode,
+                       printer_queue, windows_job_id, count_source, raw_total_pages, raw_pages_printed,
+                       raw_dm_copies, raw_event307_pages, raw_duplex, raw_color_mode, raw_job_status,
+                       accepted_at_utc, observed_at_utc
+                FROM in_flight_jobs;
+                """;
+            using var reader = selCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                orphaned.Add(ReadTrackedJob(reader));
+            }
+        }
+
+        foreach (var job in orphaned)
+        {
+            var countSource = job.Telemetry.CountSource.EndsWith(countSourceSuffix, StringComparison.Ordinal)
+                ? job.Telemetry.CountSource
+                : $"{job.Telemetry.CountSource}{countSourceSuffix}";
+
+            var payload = new UsageEventPayload(
+                EventUid: job.EventUid,
+                StationId: job.StationId,
+                SessionId: job.SessionId,
+                StudentId: job.StudentId,
+                CardUid: job.CardUid,
+                AuthMode: job.AuthMode.ToWireString(),
+                PrinterQueue: job.PrinterQueue,
+                WindowsJobId: job.WindowsJobId,
+                CountSource: countSource,
+                RawTotalPages: job.Telemetry.RawTotalPages,
+                RawPagesPrinted: job.Telemetry.RawPagesPrinted,
+                RawDmCopies: job.Telemetry.RawDmCopies,
+                RawEvent307Pages: job.Telemetry.RawEvent307Pages,
+                RawDuplex: job.Telemetry.RawDuplex,
+                RawColorMode: job.Telemetry.RawColorMode,
+                RawJobStatus: rawJobStatus,
+                JobAcceptedAt: job.AcceptedAtUtc,
+                JobObservedAt: nowUtc);
+
+            var payloadJson = JsonSerializer.Serialize(payload, JsonOptions);
+
+            using var ins = conn.CreateCommand();
+            ins.CommandText = """
+                INSERT OR IGNORE INTO outbox_events(
+                    event_uid, station_id, payload_json, state, retry_count,
+                    next_attempt_at_utc, last_error, created_at_utc, sent_at_utc
+                )
+                VALUES (
+                    $event_uid, $station_id, $payload_json, 'PENDING', 0,
+                    $now_utc, NULL, $now_utc, NULL
+                );
+                """;
+            ins.Parameters.AddWithValue("$event_uid", job.EventUid);
+            ins.Parameters.AddWithValue("$station_id", job.StationId);
+            ins.Parameters.AddWithValue("$payload_json", payloadJson);
+            ins.Parameters.AddWithValue("$now_utc", nowText);
+            ins.ExecuteNonQuery();
+        }
+
+        if (orphaned.Count > 0)
+        {
+            ExecNonQuery(conn, "DELETE FROM in_flight_jobs;");
+        }
+
+        return orphaned.Count;
     }
 
     public IReadOnlyList<OutboxRecord> ClaimNextDueOutboxBatch(DateTimeOffset nowUtc, int limit = 50)

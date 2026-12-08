@@ -18,6 +18,9 @@ public sealed class GatekeeperEngine
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private ActiveSession? _activeSession;
+    private DateTimeOffset? _drainingSinceUtc;
+    private readonly Queue<DateTimeOffset> _recentUnlockDenials = new();
+    private DateTimeOffset? _unlockThrottledUntilUtc;
 
     public GatekeeperState State { get; private set; } = GatekeeperState.Locked;
 
@@ -43,6 +46,7 @@ public sealed class GatekeeperEngine
         try
         {
             _activeSession = null;
+            _drainingSinceUtc = null;
             State = GatekeeperState.Locked;
             var summary = _store.RecoverOnStartup(_clock.UtcNow);
             await _printerGate.LockQueueAsync(cancellationToken);
@@ -88,13 +92,64 @@ public sealed class GatekeeperEngine
                         _activeSession.AuthMode,
                         _activeSession.LastKnownBalance);
                 }
+            }
 
-                // Different user swipes while previous user forgot to lock!
+            var nowAttempt = _clock.UtcNow;
+            if (_unlockThrottledUntilUtc is { } throttledUntil && nowAttempt < throttledUntil)
+            {
+                return new UnlockResult(UnlockOutcome.Throttled, State, "TOO_MANY_FAILED_UNLOCKS");
+            }
+
+            // Authenticate BEFORE touching the current session, so an unknown/inactive card cannot
+            // end (or force into DRAINING) the session of the student currently at the kiosk.
+            AuthMode authMode;
+            string studentId;
+            int? confirmedBalance = null;
+
+            try
+            {
+                var authResp = await _linuxClient.AuthorizeAsync(_options.StationId, normCard, cancellationToken);
+                if (!authResp.Allowed || string.IsNullOrWhiteSpace(authResp.StudentId))
+                {
+                    return Deny(authResp.Reason, nowAttempt);
+                }
+
+                // Negative balance is explicitly permitted and NEVER blocks unlock.
+                authMode = AuthMode.Online;
+                studentId = authResp.StudentId;
+                confirmedBalance = authResp.ConfirmedBalance;
+            }
+            catch (LinuxRequestRejectedException ex)
+            {
+                // Linux is reachable but refused this station (e.g. deactivated: 401). This is NOT an
+                // outage, so the offline roster cache must not be used to bypass the decision.
+                return new UnlockResult(UnlockOutcome.Denied, State, $"STATION_REJECTED_HTTP_{ex.StatusCode}");
+            }
+            catch (LinuxUnavailableException)
+            {
+                var cached = _store.LookupCachedCard(normCard);
+                if (cached is null)
+                {
+                    return Deny("OFFLINE_CARD_NOT_IN_CACHE", nowAttempt);
+                }
+
+                if (!string.Equals(cached.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Deny("OFFLINE_STUDENT_INACTIVE", nowAttempt);
+                }
+
+                authMode = AuthMode.OfflineCache;
+                studentId = cached.StudentId;
+            }
+
+            if (State == GatekeeperState.Unlocked && _activeSession is not null)
+            {
+                // A different, valid student swipes while the previous user forgot to lock.
                 if (_store.CountInFlightJobs() > 0)
                 {
                     // Previous user still has active jobs -> enter DRAINING and keep those jobs
                     // strictly bound to previous user; reject immediate unlock for the new user.
-                    State = GatekeeperState.Draining;
+                    EnterDraining();
                     return new UnlockResult(
                         UnlockOutcome.BlockedDraining,
                         State,
@@ -106,41 +161,6 @@ public sealed class GatekeeperEngine
                 _activeSession = null;
                 State = GatekeeperState.Locked;
                 await _printerGate.LockQueueAsync(cancellationToken);
-            }
-
-            // Authenticate card (online first; fall back to synced local roster cache when offline).
-            AuthMode authMode;
-            string studentId;
-            int? confirmedBalance = null;
-
-            try
-            {
-                var authResp = await _linuxClient.AuthorizeAsync(_options.StationId, normCard, cancellationToken);
-                if (!authResp.Allowed || string.IsNullOrWhiteSpace(authResp.StudentId))
-                {
-                    return new UnlockResult(UnlockOutcome.Denied, State, authResp.Reason);
-                }
-
-                // Negative balance is explicitly permitted and NEVER blocks unlock.
-                authMode = AuthMode.Online;
-                studentId = authResp.StudentId;
-                confirmedBalance = authResp.ConfirmedBalance;
-            }
-            catch (LinuxUnavailableException)
-            {
-                var cached = _store.LookupCachedCard(normCard);
-                if (cached is null)
-                {
-                    return new UnlockResult(UnlockOutcome.Denied, State, "OFFLINE_CARD_NOT_IN_CACHE");
-                }
-
-                if (!string.Equals(cached.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
-                {
-                    return new UnlockResult(UnlockOutcome.Denied, State, "OFFLINE_STUDENT_INACTIVE");
-                }
-
-                authMode = AuthMode.OfflineCache;
-                studentId = cached.StudentId;
             }
 
             // Do not unlock if leftover unauthorized jobs are sitting in the Windows queue.
@@ -167,6 +187,7 @@ public sealed class GatekeeperEngine
             };
 
             _store.CreateSession(session);
+            _recentUnlockDenials.Clear();
             await _printerGate.UnlockQueueAsync(cancellationToken);
             _activeSession = session;
             State = GatekeeperState.Unlocked;
@@ -309,7 +330,7 @@ public sealed class GatekeeperEngine
 
             if (_store.CountInFlightJobs() > 0)
             {
-                State = GatekeeperState.Draining;
+                EnterDraining();
                 return State;
             }
 
@@ -338,6 +359,19 @@ public sealed class GatekeeperEngine
                 if (_store.CountInFlightJobs() == 0)
                 {
                     await FinalizeLockInternalAsync("DRAIN_COMPLETED", cancellationToken);
+                    return State;
+                }
+
+                // Stuck job (paused, jammed, missed completion event): once nothing has progressed for
+                // DrainStallTimeout, hand the jobs to Linux for review instead of blocking the kiosk forever.
+                var nowDrain = _clock.UtcNow;
+                var drainingSince = _drainingSinceUtc ??= nowDrain;
+                var lastProgress = _store.GetLatestInFlightObservedAt();
+                var reference = lastProgress is { } lp && lp > drainingSince ? lp : drainingSince;
+                if (nowDrain - reference >= _options.DrainStallTimeout)
+                {
+                    _store.AbandonInFlightJobsToOutbox(nowDrain, "INTERRUPTED_BY_DRAIN_TIMEOUT", "+DRAIN_TIMEOUT");
+                    await FinalizeLockInternalAsync("DRAIN_STALL_TIMEOUT", cancellationToken);
                 }
                 return State;
             }
@@ -361,7 +395,7 @@ public sealed class GatekeeperEngine
             var closeReason = ttlExpired ? "SESSION_TTL_EXPIRED" : "IDLE_TIMEOUT_EXPIRED";
             if (_store.CountInFlightJobs() > 0)
             {
-                State = GatekeeperState.Draining;
+                EnterDraining();
                 return State;
             }
 
@@ -384,5 +418,36 @@ public sealed class GatekeeperEngine
 
         await _printerGate.LockQueueAsync(cancellationToken);
         State = GatekeeperState.Locked;
+        _drainingSinceUtc = null;
+    }
+
+    private void EnterDraining()
+    {
+        if (State != GatekeeperState.Draining)
+        {
+            _drainingSinceUtc = _clock.UtcNow;
+        }
+        State = GatekeeperState.Draining;
+    }
+
+    /// <summary>
+    /// Records a denied card and, after MaxFailedUnlockAttempts within FailedUnlockWindow, blocks further
+    /// unlock attempts for FailedUnlockCooldown (slows card-UID guessing through the kiosk IPC).
+    /// </summary>
+    private UnlockResult Deny(string reason, DateTimeOffset nowUtc)
+    {
+        _recentUnlockDenials.Enqueue(nowUtc);
+        while (_recentUnlockDenials.Count > 0 && nowUtc - _recentUnlockDenials.Peek() > _options.FailedUnlockWindow)
+        {
+            _recentUnlockDenials.Dequeue();
+        }
+
+        if (_options.MaxFailedUnlockAttempts > 0 && _recentUnlockDenials.Count >= _options.MaxFailedUnlockAttempts)
+        {
+            _unlockThrottledUntilUtc = nowUtc + _options.FailedUnlockCooldown;
+            _recentUnlockDenials.Clear();
+        }
+
+        return new UnlockResult(UnlockOutcome.Denied, State, reason);
     }
 }

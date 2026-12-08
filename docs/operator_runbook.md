@@ -155,3 +155,11 @@ campus-print-accounting backup-db \
 **定期還原演練步驟**：
 1. 取最新備份檔到隔離測試目錄，執行 `sqlite3 <backup.db> "PRAGMA integrity_check;"` 確認回傳 `ok`。
 2. 用該備份啟動測試 API 並執行 `export-settlement` 驗證帳目筆數與餘額無誤。
+
+## 補充：審閱後新增的行為（2026-12）
+
+- **核銷期別檢查**：`verify-event` / `verify-batch` 會拒絕把事件記入「不包含該事件 `job_accepted_at`」的期別（錯誤訊息含 `outside period`）。跨期補記請改用 `add-adjustment`。
+- **`INTERRUPTED_BY_DRAIN_TIMEOUT` 事件**：站台卡在 DRAINING 超過設定時間（預設 10 分鐘無進度）時會自動上鎖，並把未完成工作以此狀態送進 `EXCEPTION_REVIEW`。請比對印表機實際出紙後再 `verify-event` 或 `reject-event`。
+- **停用站台立即生效**：`deactivate-station` 後該站台即使有離線名冊快取也無法開鎖（回應 `STATION_REJECTED_HTTP_401`）；待補傳事件會保留在站台端，重新 `activate-station` 後自動補傳。
+- **資料庫還原後**：站台若持有比伺服器更新的名冊版本，下次同步會自動取得完整名冊，不需手動清除站台快取。
+

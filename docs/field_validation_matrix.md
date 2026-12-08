@@ -97,7 +97,7 @@ Fill in the `physical_sheets_observed_by_tester` and `notes` columns manually af
   --printer "HP Color LaserJet M751"
 ```
 
-*(If `remove-allow` still permits standard-user printing due to an inherited/group ALLOW ACE, repeat Step 3 with `--mode deny-sid --target-sid BU` or the specific standard kiosk account SID, then immediately restore with Step 4.)*
+*(If `remove-allow` still permits standard-user printing due to an inherited/group ALLOW ACE, repeat Step 3 with `--mode deny-sid --target-sid BU` or the specific standard kiosk account SID, then immediately restore with Step 4. `deny-sid` refuses `WD`/`S-1-1-0` and `AU`/`S-1-5-11`, because SYSTEM and Administrators are members of those groups and a DENY would hit them too.)*
 
 ---
 
@@ -149,7 +149,7 @@ Goal: validate whether printer ACL toggling can actually block a standard Window
 
 | Component / Requirement | Implemented | Automatically Verified (Dev Environment) | Pending Windows + HP M751 Field Test |
 |---|---|---|---|
-| Linux SQLite ledger (`students`, `student_cards`, `raw_print_events`, `confirmed_charges`, `adjustments`, `exceptions`, `balances` view) | Yes | Yes (`pytest`, 13/13 passed) | Production sizing & backup schedule |
+| Linux SQLite ledger (`students`, `student_cards`, `raw_print_events`, `confirmed_charges`, `adjustments`, `exceptions`, `balances` view) | Yes | Yes (`pytest`, 18/18 passed) | Production sizing & backup schedule |
 | Roster CSV import/update & card replacement preserving `student_id` history | Yes | Yes (`test_roster_import.py`) | Real department CSV format check |
 | Station API auth (`scrypt` hashed keys, activate/deactivate), ops CLI, `verify-batch`, `reject-event`, WAL-safe `backup-db` + TLS/systemd/Docker templates | Yes | Yes (`test_station_auth_and_privacy.py`, `test_ops_and_backup.py`, Docker container smoke test) | Production TLS / reverse proxy setup |
 | Idempotent `/usage-events` (`200` duplicate ignore, `409` conflict exception) & raw-vs-confirmed separation | Yes | Yes (`test_idempotent_events_and_verification.py`) | Tariff policy approval (`policy_version`) |

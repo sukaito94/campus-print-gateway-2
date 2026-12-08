@@ -97,7 +97,19 @@ public static class PrinterAclSddlHelper
         "S-1-5-32-544"
     };
 
-    public static string ComputeSddlSha256(string sddl)
+    /// <summary>
+    /// Groups whose members include SYSTEM and Administrators. A DENY ACE on them therefore denies
+    /// SY/BA as well (deny beats allow), which the protected-SID rule forbids.
+    /// </summary>
+    private static readonly HashSet<string> SidsContainingSystemAndAdmins = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "WD",
+        "S-1-1-0",
+        "AU",
+        "S-1-5-11"
+    };
+
+        public static string ComputeSddlSha256(string sddl)
     {
         var bytes = Encoding.UTF8.GetBytes(sddl);
         return Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -366,6 +378,16 @@ public static class PrinterAclSddlHelper
         }
 
         // Mode: DenySid -> prepend explicit canonical DENY ACEs ahead of existing ALLOW ACEs.
+        foreach (var sid in sids)
+        {
+            if (SidsContainingSystemAndAdmins.Contains(sid))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing deny-sid on '{sid}': SYSTEM and Administrators are members of it, so the DENY " +
+                    "would apply to them too. Use remove-allow for this SID, or deny a specific kiosk account/group SID.");
+            }
+        }
+
         var denyAces = new List<SddlAce>();
         foreach (var sid in sids)
         {

@@ -68,8 +68,8 @@
 
 ### 已完成並於開發環境自動驗證
 
-- **Linux 帳本核心**（`pytest` **13/13 通過**）：名冊匯入／換卡／對調與衝突回滾、站台啟停與 `scrypt` 驗證、422 隱私攔截、重複事件 `200`／衝突 `409`、未核銷與已確認帳務隔離、原子化批次核銷（`verify-batch --dry-run`/執行）、負餘額放行、結算／未核銷 CSV 匯出、WAL 線上備份＋完整性檢查。
-- **Windows Core + Service Skeleton + Diagnostics**（`dotnet build` **0 警告 0 錯誤**；`dotnet test` **16/16 通過**；已驗證 `win-x64` 發佈與 Linux Docker 容器實測）：`LOCKED`/`UNLOCKED`/`DRAINING` 狀態機、兩人切換排空、離線快取、持久化 `event_uid` 重啟恢復、真實 Named Pipe IPC Server/Client、週期協調器、`Gatekeeper.Service` 宿主骨架（目前掛載 [`DryRunNoOpPrinterGateController`](windows-gatekeeper/src/CampusPrint.Gatekeeper.Core/Engine/DryRunNoOpPrinterGateController.cs) 不改系統 ACL），以及跨程序對真實 FastAPI 的斷線／復線端對端測試。
+- **Linux 帳本核心**（`pytest` **18/18 通過**）：名冊匯入／換卡／對調與衝突回滾、站台啟停與 `scrypt` 驗證、422 隱私攔截、重複事件 `200`／衝突 `409`、未核銷與已確認帳務隔離、原子化批次核銷（`verify-batch --dry-run`/執行）、負餘額放行、結算／未核銷 CSV 匯出、WAL 線上備份＋完整性檢查。
+- **Windows Core + Service Skeleton + Diagnostics**（`dotnet build` **0 警告 0 錯誤**；`dotnet test` **25/25 通過**；已驗證 `win-x64` 發佈與 Linux Docker 容器實測）：`LOCKED`/`UNLOCKED`/`DRAINING` 狀態機、兩人切換排空、離線快取、持久化 `event_uid` 重啟恢復、真實 Named Pipe IPC Server/Client、週期協調器、`Gatekeeper.Service` 宿主骨架（目前掛載 [`DryRunNoOpPrinterGateController`](windows-gatekeeper/src/CampusPrint.Gatekeeper.Core/Engine/DryRunNoOpPrinterGateController.cs) 不改系統 ACL），以及跨程序對真實 FastAPI 的斷線／復線端對端測試。
 - **GitHub Actions CI**：每次 push 自動執行測試並產出 `windows-diagnostics-win-x64` Artifact（內含免裝 .NET SDK 的診斷執行檔與 PowerShell 輔助腳本）。
 
 ### 接下來待接手作業（依序推進）

@@ -86,6 +86,10 @@ public sealed class GatekeeperWorkerCoordinator
             {
                 heartbeatSent = false;
             }
+            catch (LinuxRequestRejectedException)
+            {
+                heartbeatSent = false;
+            }
         }
 
         return new MaintenanceCycleResult(state, outboxSummary, rosterSynced, heartbeatSent);

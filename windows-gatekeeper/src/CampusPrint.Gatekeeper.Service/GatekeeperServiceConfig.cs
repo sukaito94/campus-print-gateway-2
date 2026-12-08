@@ -14,6 +14,9 @@ public sealed class GatekeeperServiceConfig
     public int MaintenanceIntervalSeconds { get; set; } = 5;
     public int RosterSyncIntervalSeconds { get; set; } = 300;
     public int HeartbeatIntervalSeconds { get; set; } = 30;
+    public int DrainStallTimeoutMinutes { get; set; } = 10;
+    public int MaxFailedUnlockAttempts { get; set; } = 5;
+    public int FailedUnlockCooldownSeconds { get; set; } = 60;
 
     public string ResolveApiKey()
     {

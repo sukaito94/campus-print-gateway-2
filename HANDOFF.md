@@ -9,8 +9,8 @@
 
 | 模組 | 說明 | 自動化驗證狀態 |
 |---|---|---|
-| [linux-accounting/](linux-accounting/README.md) | Python 3.12 + FastAPI + SQLite WAL 帳本（名冊匯入／換卡、站台驗證、`scrypt`、嚴格隱私拒收、冪等事件、原子批次核銷 `verify-batch`、可負餘額結算 CSV、`backup-db` 熱備份、Docker／`systemd`／Caddy 範本） | **`pytest` 13/13 通過** + Docker 容器實測通過 |
-| [windows-gatekeeper/](windows-gatekeeper/README.md) | .NET 10 LTS：`Core`（`LOCKED`/`UNLOCKED`/`DRAINING` 狀態機、SQLite Outbox、離線快取、重啟恢復、Named Pipe IPC、協調器）、`Service` 宿主骨架（目前掛載 [`DryRunNoOpPrinterGateController`](windows-gatekeeper/src/CampusPrint.Gatekeeper.Core/Engine/DryRunNoOpPrinterGateController.cs)）、`Diagnostics`（Spooler / Event 307 / 安全 ACL CLI） | **`dotnet build` 0 警告 0 錯誤**；**`dotnet test` 16/16 通過**（含真實 Named Pipe IPC 與真實 FastAPI HTTP E2E） |
+| [linux-accounting/](linux-accounting/README.md) | Python 3.12 + FastAPI + SQLite WAL 帳本（名冊匯入／換卡、站台驗證、`scrypt`、嚴格隱私拒收、冪等事件、原子批次核銷 `verify-batch`、可負餘額結算 CSV、`backup-db` 熱備份、Docker／`systemd`／Caddy 範本） | **`pytest` 18/18 通過** + Docker 容器實測通過 |
+| [windows-gatekeeper/](windows-gatekeeper/README.md) | .NET 10 LTS：`Core`（`LOCKED`/`UNLOCKED`/`DRAINING` 狀態機、SQLite Outbox、離線快取、重啟恢復、Named Pipe IPC、協調器）、`Service` 宿主骨架（目前掛載 [`DryRunNoOpPrinterGateController`](windows-gatekeeper/src/CampusPrint.Gatekeeper.Core/Engine/DryRunNoOpPrinterGateController.cs)）、`Diagnostics`（Spooler / Event 307 / 安全 ACL CLI） | **`dotnet build` 0 警告 0 錯誤**；**`dotnet test` 25/25 通過**（含真實 Named Pipe IPC 與真實 FastAPI HTTP E2E） |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | GitHub Actions CI（`ubuntu-latest` 全套測試 + `windows-latest` 打包免裝 .NET SDK 的診斷工具） | **CI 雙平台通過**，提供 `windows-diagnostics-win-x64` 下載包 |
 | [docs/operator_runbook.md](docs/operator_runbook.md) | Linux 帳務管理員日常操作、異常單審查、批次核銷與備份演練 SOP | 已完成與 CLI 對齊 |
 

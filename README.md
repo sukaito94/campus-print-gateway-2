@@ -1,6 +1,6 @@
 # Campus Print Gatekeeper & Accounting（交接與架構手冊）
 
-> **目前分支狀態**：`feat/windows-gatekeeper-accounting`（基於 PR #12 `refactor/hp-m751-accounting-only` 延伸實作；`main` 仍保留原樣）。  
+> **以此分支為準**：`feat/windows-gatekeeper-accounting`（基於 PR #12 `refactor/hp-m751-accounting-only` 延伸實作）。預設分支 `main` 仍是舊設計（PostgreSQL / Linux 收件閘道），**請勿以 `main` 的文件或程式為依據**；入口為本分支的 draft PR。  
 > **目標印表機**：HP Color LaserJet Enterprise M751（先前觀測裝置識別碼 `094957`，請於現場複核）。  
 > **目前階段**：**等待現場實機驗證（Pending Windows + HP M751 Field Validation）** — 軟體核心、診斷工具、維運手冊與 CI 皆已完成並自動驗證通過；**外部實測交由下一位接手人員處理，請先看 [HANDOFF.md](HANDOFF.md)。**
 

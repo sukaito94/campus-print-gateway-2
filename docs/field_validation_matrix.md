@@ -136,6 +136,10 @@ Goal: validate whether printer ACL toggling can actually block a standard Window
 | C1 | Two-user switch (Student A still printing -> Student B swipes) | Confirm station stays `DRAINING`, Student B cannot start until A finishes, and A's job stays billed to A. |
 | C2 | Linux accounting server unreachable during swipe & print | Confirm cached student unlocks (`OFFLINE_CACHE`), job stores in local outbox, and catch-up sync posts once Linux returns without duplicating `event_uid`. |
 | C3 | Student with negative confirmed balance swipes | Confirm Linux `/authorize` returns `allowed=true` and printing proceeds normally. |
+| C4 | Stuck drain: Student A's job paused/jammed in the queue, A requests lock | Station stays `DRAINING`; after `DrainStallTimeout` (default 10 min) with no progress it locks by itself, the job appears in Linux `EXCEPTION_REVIEW` as `INTERRUPTED_BY_DRAIN_TIMEOUT` with the original `event_uid`, and Student B can then unlock. Record whether the real watcher keeps updating telemetry during a long legitimate job (it must, or long jobs would be cut off). |
+| C5 | Operator runs `deactivate-station` for this kiosk, then a cached student swipes | Unlock is denied with `STATION_REJECTED_HTTP_401` (no offline-cache fallback); queued events stay in the local outbox and post after `activate-station`. |
+| C6 | Unknown card swiped while Student A is unlocked | A's session stays `UNLOCKED` and is not drained or closed. |
+| C7 | 5 unknown cards within 1 minute, then a valid card | Valid card gets `TOO_MANY_FAILED_UNLOCKS` until the cooldown (default 60 s) ends, then unlocks normally. |
 
 ---
 

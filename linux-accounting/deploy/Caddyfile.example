@@ -1,0 +1,11 @@
+# Example Caddy reverse proxy terminating TLS in front of linux-accounting.
+# Station Bearer tokens must NEVER travel over unencrypted HTTP in production LANs.
+# Replace print-accounting.campus.local with your campus internal DNS name or internal CA cert.
+
+print-accounting.campus.local {
+    tls internal
+
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Real-IP {remote_host}
+    }
+}

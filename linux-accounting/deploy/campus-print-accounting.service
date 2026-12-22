@@ -1,0 +1,28 @@
+[Unit]
+Description=Campus Print Accounting Core API (Metadata Only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cpg-accounting
+Group=cpg-accounting
+WorkingDirectory=/var/lib/campus-print-accounting
+ExecStart=/opt/campus-print-accounting/.venv/bin/campus-print-accounting serve --db /var/lib/campus-print-accounting/accounting.db --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5s
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/campus-print-accounting
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

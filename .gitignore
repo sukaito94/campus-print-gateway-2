@@ -1,5 +1,5 @@
 # =========================
-# Campus Print Gateway
+# Campus Print Gatekeeper & Accounting
 # =========================
 
 # Local configuration / secrets
@@ -39,14 +39,14 @@ tmp/
 *.sqlite3
 *.db
 
-# MySQL backup / dump files
+# Database backup / dump files
 *.dump.sql
 *.backup.sql
 *.bak.sql
 database/backups/
 database/local/
 
-# Windows helper build outputs
+# Windows build outputs
 *.exe
 *.msi
 *.dll
@@ -55,7 +55,7 @@ database/local/
 *.7z
 *.rar
 
-# PyInstaller / packaging outputs
+# Packaging outputs
 release/
 artifacts/
 
@@ -65,7 +65,7 @@ artifacts/
 runtime/
 state/
 
-# CUPS / print inspection outputs
+# Local print diagnostics
 cups-debug/
 print-debug/
 received-samples/
@@ -92,4 +92,3 @@ TestResults/
 *.db-shm
 *.sqlite-wal
 *.sqlite-shm
-

@@ -1,10 +1,10 @@
 # AGENTS.md — Campus Print Gatekeeper & Accounting Guidelines
 
-Repository instructions for contributors and coding agents working on `feat/windows-gatekeeper-accounting` (based on PR #12 `refactor/hp-m751-accounting-only`).
+Repository instructions for Campus Print Gatekeeper & Accounting contributors and coding agents.
 
 ## 1. Branch & Scope Policy
 
-- **Preserve PR #12 & Legacy Artifacts**: Do not delete or rewrite `database/accounting_schema.sql`, `legacy/`, `linux-gateway/`, or `windows-helper/`. Those directories remain intact as historical/design references.
+- Use `linux-accounting/src/campus_print_accounting/schema.sql` for the Linux ledger and `docs/architecture_decisions.md` for design constraints.
 - **Never touch or merge `main`** unless the user explicitly instructs doing so.
 - Keep `linux-accounting/` (Python 3.12 + FastAPI + SQLite) and `windows-gatekeeper/` (C# / .NET 10 LTS) cleanly decoupled.
 

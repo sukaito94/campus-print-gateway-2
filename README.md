@@ -1,6 +1,7 @@
 # Campus Print Gatekeeper & Accounting（交接與架構手冊）
 
-> **以此分支為準**：`feat/windows-gatekeeper-accounting`（基於 PR #12 `refactor/hp-m751-accounting-only` 延伸實作）。預設分支 `main` 仍是舊設計（PostgreSQL / Linux 收件閘道），**請勿以 `main` 的文件或程式為依據**；入口為本分支的 draft PR。  
+> Windows 公用站台直接列印到 HP M751，Linux 只處理名冊、用量與結算。Windows Service 目前使用 `DryRunNoOpPrinterGateController`，尚未實際攔截列印。
+>
 > **目標印表機**：HP Color LaserJet Enterprise M751（先前觀測裝置識別碼 `094957`，請於現場複核）。  
 > **目前階段**：**等待現場實機驗證（Pending Windows + HP M751 Field Validation）** — 軟體核心、診斷工具、維運手冊與 CI 皆已完成並自動驗證通過；**外部實測交由下一位接手人員處理，請先看 [HANDOFF.md](HANDOFF.md)。**
 
@@ -53,14 +54,13 @@
 | [HANDOFF.md](HANDOFF.md) | **交接入口** | 軟體基線總結、現場實測待辦清單與實機驗證 Sign-off 回填表 |
 | [linux-accounting/](linux-accounting/README.md) | **現役實作** | Python 3.12 + FastAPI + SQLite WAL 帳本核心、API、維運／批次核銷 CLI、`systemd`/Caddy/備份腳本與選配 Dockerfile |
 | [windows-gatekeeper/](windows-gatekeeper/README.md) | **現役實作** | .NET 10 LTS：`Core`（狀態機、SQLite Outbox、同步、Named Pipe IPC 與協作器）、`Service`（Windows Service 宿主骨架，待接實測閘門）、`Diagnostics`（Spooler/Event 307/安全 ACL 工具）、xUnit 測試與 PowerShell 輔助腳本 |
-| [docs/architecture_decisions.md](docs/architecture_decisions.md) | **現役文件** | 從 PR #12 延伸至 Windows Gatekeeper 的架構決策與不變量 |
+| [docs/architecture_decisions.md](docs/architecture_decisions.md) | **現役文件** | Windows Gatekeeper 與 Linux 帳本的設計依據及資料邊界 |
 | [docs/field_validation_matrix.md](docs/field_validation_matrix.md) | **現役文件** | Windows + HP M751 現場測試指令與 Matrix A / B / C 驗收矩陣 |
 | [docs/operator_runbook.md](docs/operator_runbook.md) | **現役文件** | Linux 帳務管理員日常維運 SOP（名冊、換卡、站台啟停、批次核銷、結算與備份還原） |
 | [samples/](samples/sample_roster.csv) | **現役範本** | 合成測試名冊（`sample_roster.csv`、`sample_roster_card_replacement.csv`，不含真實個資） |
 | [AGENTS.md](AGENTS.md) | **現役規範** | 專案開發與 AI 協作守則、邊界紅線與驗證指令 |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | **現役 CI** | 自動執行 `pytest`＋`.NET 10` 測試，並於 `windows-latest` 打包可下載的 `windows-diagnostics-win-x64` 執行檔 |
-| [database/accounting_schema.sql](database/accounting_schema.sql) | **PR #12 基準** | PR #12 原 SQLite 帳本草稿（保留參考，勿刪除） |
-| [legacy/](legacy/README.md)、[linux-gateway/](linux-gateway/README.md)、[windows-helper/](windows-helper/README.md)、`scripts/`、`database/schema.sql` | **歷史保留** | 舊版 Gateway / Helper / PostgreSQL 規格與腳本，**切勿部署或執行** |
+| [SQLite 帳本結構](linux-accounting/src/campus_print_accounting/schema.sql) | **資料庫** | Linux 帳本初始化時使用的資料表與索引 |
 
 ---
 
@@ -128,18 +128,3 @@ dotnet publish src\CampusPrint.Gatekeeper.Diagnostics\CampusPrint.Gatekeeper.Dia
 .\publish\diagnostics\CampusPrint.Gatekeeper.Diagnostics.exe acl test-lock --printer "HP Color LaserJet M751" --backup-file .\field_data\m751_acl_backup.json --mode remove-allow --target-sid WD,BU --apply
 .\publish\diagnostics\CampusPrint.Gatekeeper.Diagnostics.exe acl restore --printer "HP Color LaserJet M751" --backup-file .\field_data\m751_acl_backup.json --apply
 ```
-
----
-
-## 6. PR #12 基準設計文件與 HP 官方參考（Baseline Reference）
-
-- PR #12 原始架構與設計文件（作為原則與名詞對照基準）：
-  - [Hardware and policy validation](docs/current_state_checklist.md)
-  - [Architecture](docs/architecture.md) / [Workflow](docs/workflow.md)
-  - [Data contract](docs/message_schema.md) / [Database design](docs/database_schema.md) / [SQLite draft](database/accounting_schema.sql)
-  - [Security](docs/security_notes.md) / [Reconciliation states](docs/state_machine.md) / [Implementation handoff](docs/handoff_tasks.md)
-  - [Legacy notes](legacy/README.md)
-- HP 官方文件：
-  - [HP SJA configuration](https://support.hp.com/gb-en/document/ish_7139281-5186749-16)
-  - [HP SJA usage](https://support.hp.com/au-en/document/ish_4629697-7491669-16)
-  - [HP FutureSmart scheduled user statistics email](https://support.hp.com/my-en/document/ish_6894626-6894815-16)

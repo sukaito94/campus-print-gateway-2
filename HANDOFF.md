@@ -1,7 +1,7 @@
 # 專案交接單（等待現場實機驗證 / Pending Field Validation）
 
 > **目前狀態**：**等待現場實機驗證（Pending Windows + HP M751 Field Validation）**  
-> 本分支（`feat/windows-gatekeeper-accounting`，基於 PR #12 `refactor/hp-m751-accounting-only`）已完成所有**不依賴現場硬體**的軟體核心、API／CLI、現場診斷工具、維運手冊與自動化 CI；**外部 Windows 實機與 HP M751 現場測試交由下一位接手人員執行與回填。**
+> 帳本、Gatekeeper 核心、診斷工具及 CI 已完成。接手人員請先執行第 2 節的現場驗證並回填第 5 節，再接上正式列印攔截及桌面 UI。
 
 ---
 
@@ -53,7 +53,7 @@
 | 接手人 | |
 | 系辦／校方窗口（名冊、費率、學期） | |
 | 現場測試機位置與管理員帳號申請方式 | |
-| 私有 repo 存取權限（是否已加入 collaborator） | ☐ 已開通 |
+| Repo 協作權限（是否已加入 collaborator） | ☐ 已開通 |
 | Linux 主機位置與登入方式 | |
 | 站台 API 金鑰交付管道（僅限安全管道，不得進 Git／聊天截圖） | |
 

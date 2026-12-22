@@ -1,15 +1,14 @@
 # Architecture Decisions: Windows Gatekeeper + Linux Accounting Core
 
-## Relationship to PR #12 (`refactor/hp-m751-accounting-only`)
+## System boundaries
 
-PR #12 established the core non-negotiable boundaries for this repository:
 1. **Linux is strictly metadata-only**: Linux never receives, proxies, spools, parses, hashes, or submits print files, and never runs CUPS.
 2. **Negative balance never blocks printing**: Allowances are an accounting concept only; overage is reconciled and recovered administratively after printing.
 3. **Raw device/client counters are never silently treated as settled charges** without validation.
 
-This iteration builds directly on PR #12 rather than replacing its files. Because HP M751 FutureSmart firmware, Local Quota dependencies, and mass storage could not yet be validated on site—and workstations are shared Windows kiosks using NFC student cards—the entry-point control and job observation responsibilities live on Windows (`windows-gatekeeper/`), while Linux (`linux-accounting/`) acts purely as the authoritative metadata ledger, roster provider, and settlement exporter.
+Because HP M751 FutureSmart firmware, Local Quota dependencies, and mass storage could not yet be validated on site—and workstations are shared Windows kiosks using NFC student cards—the entry-point control and job observation responsibilities live on Windows (`windows-gatekeeper/`), while Linux (`linux-accounting/`) acts purely as the authoritative metadata ledger, roster provider, and settlement exporter.
 
-PR #12's [database/accounting_schema.sql](../database/accounting_schema.sql) and original design documents are preserved intact alongside this implementation.
+The Linux service initializes its SQLite ledger from [schema.sql](../linux-accounting/src/campus_print_accounting/schema.sql). See [HANDOFF.md](../HANDOFF.md) for field validation and remaining work.
 
 ## Key Implementation Decisions & Rationales
 
